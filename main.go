@@ -63,7 +63,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		fmt.Fprint(stderr, usage)
 		return errUsage
 	}
-	cmd, args := args[0], args[1:]
+	cmd, args := command(args)
 	switch cmd {
 	case "create":
 		return create(ctx, args, stderr)
@@ -84,6 +84,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(stderr, "zgap: unknown command %q\n\n%s", cmd, usage)
 	return errUsage
+}
+
+var commands = map[string]bool{"create": true, "inspect": true, "verify": true, "deploy": true, "serve": true, "version": true}
+
+// command splits off the command. Flags may come before it, as in
+// zgap --dry-run deploy pkg: they go to the command, which takes flags
+// anywhere.
+func command(args []string) (string, []string) {
+	if strings.HasPrefix(args[0], "-") {
+		for i, a := range args {
+			if commands[a] {
+				rest := append(append([]string{}, args[:i]...), args[i+1:]...)
+				return a, rest
+			}
+		}
+	}
+	return args[0], args[1:]
 }
 
 // list is a repeatable string flag.

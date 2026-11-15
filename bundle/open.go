@@ -87,6 +87,9 @@ func readEntry(tr *tar.Reader, want string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("not a zgap package: %w", err)
 	}
+	if h.Name == spec.FileName && want == spec.ManifestName {
+		return nil, fmt.Errorf("made by an older zgap, which put %s first: create it again", spec.FileName)
+	}
 	if h.Name != want || h.Typeflag != tar.TypeReg {
 		return nil, fmt.Errorf("not a zgap package: entry %q where %s should be", h.Name, want)
 	}

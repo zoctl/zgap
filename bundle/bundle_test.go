@@ -538,3 +538,23 @@ func TestCreateFromGo(t *testing.T) {
 		t.Fatal("created without a spec")
 	}
 }
+
+// A package from before the zgap.json manifest gets told to be made again
+// rather than called not a package.
+func TestOpenOlderPackage(t *testing.T) {
+	old := filepath.Join(t.TempDir(), "old.tar.gz")
+	out, _ := os.Create(old)
+	zw := gzip.NewWriter(out)
+	tw := tar.NewWriter(zw)
+	tw.WriteHeader(&tar.Header{Name: spec.FileName, Typeflag: tar.TypeReg, Size: 4, Mode: 0o644})
+	tw.Write([]byte("kind"))
+	tw.Close()
+	zw.Close()
+	out.Close()
+	if _, err := ReadSpec(old); err == nil || !strings.Contains(err.Error(), "older zgap") {
+		t.Fatalf("ReadSpec: %v", err)
+	}
+	if _, err := Open(old, t.TempDir()); err == nil || !strings.Contains(err.Error(), "older zgap") {
+		t.Fatalf("Open: %v", err)
+	}
+}

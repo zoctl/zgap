@@ -87,6 +87,8 @@ Docker Compose app (`compose`), and images plus a manifest for k3s
 
 ## Commands
 
+Flags can go anywhere: `zgap --dry-run deploy pkg.tar.gz` works too.
+
 `zgap create [dir]` reads `dir/zgap.yaml`, fills `###ZGAP_OS###` and
 `###ZGAP_ARCH###` in file sources and `extract` from `--os` and `--arch`,
 downloads each file source (checking `sha256`, or the `sha256s` entry

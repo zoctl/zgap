@@ -78,6 +78,12 @@ func TestRun(t *testing.T) {
 	if err := run(context.Background(), []string{"bogus"}, &out, &errb); !errors.Is(err, errUsage) || !strings.Contains(errb.String(), `unknown command "bogus"`) {
 		t.Fatalf("bogus: %v %q", err, errb.String())
 	}
+	if err := run(context.Background(), []string{"--set", "nope", "deploy", "x.tar.gz"}, &out, &errb); err == nil || !strings.Contains(err.Error(), "want NAME=value") {
+		t.Fatalf("flag before the command: %v", err)
+	}
+	if cmd, args := command([]string{"--dry-run", "deploy", "pkg.tar.gz"}); cmd != "deploy" || strings.Join(args, " ") != "--dry-run pkg.tar.gz" {
+		t.Fatalf("command: %q %q", cmd, args)
+	}
 	if err := run(context.Background(), nil, &out, &errb); !errors.Is(err, errUsage) {
 		t.Fatalf("no args: %v", err)
 	}
