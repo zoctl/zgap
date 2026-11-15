@@ -3,3 +3,5 @@
 cover.out
 *.test
 zgap-*.tar.gz
+# Some global gitignores drop target/ (Rust); this one is a Go package.
+!/target/

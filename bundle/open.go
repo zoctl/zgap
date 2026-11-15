@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/pkar/zgap/internal/oci"
-	"github.com/pkar/zgap/internal/spec"
+	"github.com/pkar/zgap/oci"
+	"github.com/pkar/zgap/spec"
 )
 
 // Opened is a package extracted to a directory with every checksum
@@ -56,7 +56,7 @@ func Open(file, tmp string) (*Opened, error) {
 // without writing anything.
 func Verify(file string) (*spec.Package, error) { return extract(file, "") }
 
-// ReadSpec reads only the zgap.yaml at the start of a package.
+// ReadSpec reads only the zgap.json at the start of a package.
 func ReadSpec(file string) (*spec.Package, error) {
 	f, err := os.Open(file)
 	if err != nil {
@@ -67,11 +67,11 @@ func ReadSpec(file string) (*spec.Package, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := readEntry(tr, spec.FileName)
+	b, err := readEntry(tr, spec.ManifestName)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
-	return spec.Parse(b)
+	return spec.ParseManifest(b)
 }
 
 func packageReader(f io.Reader) (*tar.Reader, error) {
@@ -107,7 +107,7 @@ func extract(file, dir string) (*spec.Package, error) {
 	if err != nil {
 		return nil, err
 	}
-	specBytes, err := readEntry(tr, spec.FileName)
+	specBytes, err := readEntry(tr, spec.ManifestName)
 	if err != nil {
 		return nil, err
 	}
@@ -142,15 +142,15 @@ func extract(file, dir string) (*spec.Package, error) {
 		return nil
 	}
 	s := sha256.Sum256(specBytes)
-	if err := check(spec.FileName, hex.EncodeToString(s[:])); err != nil {
+	if err := check(spec.ManifestName, hex.EncodeToString(s[:])); err != nil {
 		return nil, err
 	}
-	p, err := spec.Parse(specBytes)
+	p, err := spec.ParseManifest(specBytes)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", spec.FileName, err)
+		return nil, fmt.Errorf("%s: %w", spec.ManifestName, err)
 	}
 	if dir != "" {
-		if err := os.WriteFile(filepath.Join(dir, spec.FileName), specBytes, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, spec.ManifestName), specBytes, 0o644); err != nil {
 			return nil, err
 		}
 	}

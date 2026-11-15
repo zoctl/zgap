@@ -5,13 +5,53 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/pkar/zgap/internal/spec"
+	"github.com/pkar/zgap/spec/yamlspec"
 )
+
+// stdlibOnly are the library packages a program can import without taking
+// on any module but zgap: YAML is in spec/yamlspec and SSH in
+// target/sshtarget.
+var stdlibOnly = []string{"spec", "bundle", "oci", "oci/ocitest", "target"}
+
+// TestLibraryIsStdlib keeps those packages free of third-party imports, so
+// a standard-library-only program can use them.
+func TestLibraryIsStdlib(t *testing.T) {
+	const module = "github.com/pkar/zgap/"
+	allowed := map[string]bool{}
+	for _, p := range stdlibOnly {
+		allowed[module+p] = true
+	}
+	for _, dir := range stdlibOnly {
+		files, _ := filepath.Glob(filepath.Join(dir, "*.go"))
+		if len(files) == 0 {
+			t.Fatalf("%s: no Go files", dir)
+		}
+		for _, file := range files {
+			if strings.HasSuffix(file, "_test.go") {
+				continue
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.ImportsOnly)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, imp := range f.Imports {
+				path, _ := strconv.Unquote(imp.Path.Value)
+				first, _, _ := strings.Cut(path, "/")
+				if strings.Contains(first, ".") && !allowed[path] {
+					t.Errorf("%s imports %s", file, path)
+				}
+			}
+		}
+	}
+}
 
 func TestParseFlagsAnywhere(t *testing.T) {
 	fs := newFlags("x", "<a>", &bytes.Buffer{})
@@ -56,7 +96,7 @@ func TestExamples(t *testing.T) {
 		t.Fatal("no examples")
 	}
 	for _, f := range files {
-		p, err := spec.Load(f)
+		p, err := yamlspec.Load(f)
 		if err != nil {
 			t.Errorf("%s: %v", f, err)
 			continue

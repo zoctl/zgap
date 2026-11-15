@@ -13,13 +13,17 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/pkar/zgap/internal/bundle"
-	"github.com/pkar/zgap/internal/oci"
-	"github.com/pkar/zgap/internal/target"
+	"github.com/pkar/zgap/bundle"
+	"github.com/pkar/zgap/oci"
+	"github.com/pkar/zgap/spec"
+	"github.com/pkar/zgap/spec/yamlspec"
+	"github.com/pkar/zgap/target"
+	"github.com/pkar/zgap/target/sshtarget"
 )
 
 var version = "dev"
@@ -146,6 +150,10 @@ func create(ctx context.Context, args []string, stderr io.Writer) error {
 	if len(pos) == 1 {
 		dir = pos[0]
 	}
+	p, err := yamlspec.Load(filepath.Join(dir, spec.FileName))
+	if err != nil {
+		return err
+	}
 	hc := httpClient(*insecure)
 	images := &oci.Client{HTTP: hc, Credentials: oci.DockerConfig(), PlainHTTP: map[string]bool{}}
 	for _, r := range strings.Split(*plain, ",") {
@@ -154,7 +162,7 @@ func create(ctx context.Context, args []string, stderr io.Writer) error {
 		}
 	}
 	c, err := bundle.Create(ctx, bundle.CreateOptions{
-		Dir: dir, OutDir: *out, OS: *goos, Arch: *arch, HTTP: hc, Images: images,
+		Spec: p, Dir: dir, OutDir: *out, OS: *goos, Arch: *arch, HTTP: hc, Images: images,
 		Log: stderr, Version: version,
 	})
 	if err != nil {
@@ -174,7 +182,7 @@ func inspect(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	b, err := p.Marshal()
+	b, err := yamlspec.Marshal(p)
 	if err != nil {
 		return err
 	}
@@ -252,7 +260,7 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 		targets = list{"local"}
 	}
 	for _, name := range targets {
-		t, err := dial(ctx, name, target.SSHOptions{IdentityFiles: identities, KnownHosts: *knownHosts})
+		t, err := dial(ctx, name, sshtarget.Options{IdentityFiles: identities, KnownHosts: *knownHosts})
 		if err != nil {
 			return err
 		}
@@ -268,11 +276,11 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	return nil
 }
 
-func dial(ctx context.Context, name string, o target.SSHOptions) (target.Target, error) {
+func dial(ctx context.Context, name string, o sshtarget.Options) (target.Target, error) {
 	if name == "local" {
 		return target.Local{}, nil
 	}
-	return target.DialSSH(ctx, name, o)
+	return sshtarget.Dial(ctx, name, o)
 }
 
 func serve(ctx context.Context, args []string, stderr io.Writer) error {

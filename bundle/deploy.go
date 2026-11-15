@@ -14,9 +14,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/pkar/zgap/internal/oci"
-	"github.com/pkar/zgap/internal/spec"
-	"github.com/pkar/zgap/internal/target"
+	"github.com/pkar/zgap/oci"
+	"github.com/pkar/zgap/spec"
+	"github.com/pkar/zgap/target"
 )
 
 // ImageDest is where deploy puts images: a command on the target that

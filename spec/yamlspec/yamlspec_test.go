@@ -1,8 +1,11 @@
-package spec
+package yamlspec
 
 import (
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/pkar/zgap/spec"
 )
 
 const valid = `kind: ZgapPackage
@@ -38,7 +41,7 @@ func TestParseValid(t *testing.T) {
 	if p.Metadata.Name != "demo" || len(p.Components) != 1 || p.Components[0].Files[0].Mode != "0640" {
 		t.Fatalf("parsed %+v", p)
 	}
-	b, err := p.Marshal()
+	b, err := Marshal(p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,8 +109,38 @@ func TestResolveVariables(t *testing.T) {
 }
 
 func TestRender(t *testing.T) {
-	got := Render("listen ###ZGAP_VAR_PORT### on ###ZGAP_VAR_HOST### ###OTHER###", map[string]string{"ZGAP_VAR_PORT": "80", "ZGAP_VAR_HOST": "0.0.0.0"})
+	got := spec.Render("listen ###ZGAP_VAR_PORT### on ###ZGAP_VAR_HOST### ###OTHER###", map[string]string{"ZGAP_VAR_PORT": "80", "ZGAP_VAR_HOST": "0.0.0.0"})
 	if want := "listen 80 on 0.0.0.0 ###OTHER###"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// A package's zgap.json carries everything its zgap.yaml did, and reading
+// it is as strict.
+func TestManifestRoundTrip(t *testing.T) {
+	p, err := Parse([]byte(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Build = &spec.Build{Timestamp: "2026-01-02T03:04:05Z", Version: "v1", OS: "linux", Architecture: "arm64"}
+	b, err := p.Manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := spec.ParseManifest(b)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	if !reflect.DeepEqual(p, q) {
+		t.Fatalf("round trip changed the package:\n%+v\n%+v", p, q)
+	}
+	for name, bad := range map[string]string{
+		"unknown field": strings.Replace(string(b), `"kind"`, `"colour": "red", "kind"`, 1),
+		"trailing data": string(b) + "{}",
+		"invalid":       strings.Replace(string(b), `"ZgapPackage"`, `"Other"`, 1),
+	} {
+		if _, err := spec.ParseManifest([]byte(bad)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

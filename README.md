@@ -96,7 +96,7 @@ what `extract` names, pulls each image for `linux/<arch>` and writes
 `~/.docker/config.json`, credential helpers included. `--plain-http host`
 pulls from a registry over http, `--insecure` skips TLS checks.
 
-`zgap inspect <package>` prints the packaged `zgap.yaml`, which records
+`zgap inspect <package>` prints the packaged definition as YAML, with
 the build time and where each file is in the package.
 
 `zgap verify <package>` reads the whole package against its
@@ -134,9 +134,10 @@ and `docker.io/library/nginx:1.27`, for a mirror or a
 
 ## Package format
 
-A gzipped tar. `zgap.yaml` is first and `checksums.txt` (sha256 of every
-other file, `zgap.yaml` included) second, so `inspect` reads only the
-start. Files sit under `components/<name>/files/<n>/`, images in an OCI
+A gzipped tar. `zgap.json` (the definition as JSON, so reading a
+package needs no YAML parser) is first and `checksums.txt` (sha256 of
+every other file, `zgap.json` included) second, so `inspect` reads only
+the start. Files sit under `components/<name>/files/<n>/`, images in an OCI
 image layout under `images/` with `org.opencontainers.image.ref.name`
 holding each full reference. Opening a package rejects any entry that
 isn't in `checksums.txt`, has a different sum, is missing, is a link or
@@ -146,10 +147,41 @@ escapes the directory.
 
 | Package | What it does |
 | --- | --- |
-| `internal/spec` | `zgap.yaml` types, strict parsing, validation, variables, templates |
-| `internal/oci` | references, registry client (pull by platform, push, token and basic auth), OCI layout, archive writer, read-only registry server, Docker credentials |
-| `internal/target` | local and SSH targets, `ssh_config` reading, file and tar writes through `sh` |
-| `internal/bundle` | `create`, `open` and `verify`, `deploy` |
+| `spec` | package types, validation, variables, templates, the `zgap.json` manifest |
+| `spec/yamlspec` | `zgap.yaml` strict parsing and writing (`go.yaml.in/yaml/v3`) |
+| `oci` | references, registry client (pull by platform, push, token and basic auth), OCI layout, archive writer, read-only registry server, Docker credentials |
+| `oci/ocitest` | in-memory registry and a host-to-handler `http.RoundTripper` for tests |
+| `target` | the `Target` interface, the local target, file and tar writes through `sh`, `sudo` |
+| `target/sshtarget` | SSH targets: `ssh_config`, agent, keys, known_hosts only (`golang.org/x/crypto`) |
+| `bundle` | `Create`, `Open` and `Verify`, `Deploy` |
+
+## From Go
+
+`spec`, `bundle`, `oci` and `target` import only the standard library
+(`TestLibraryIsStdlib` keeps it so), so a program with no other
+dependencies can build and install packages itself. Add
+`spec/yamlspec` to read `zgap.yaml`, `target/sshtarget` for SSH.
+
+```go
+p := &spec.Package{
+	Kind:     spec.Kind,
+	Metadata: spec.Metadata{Name: "tool", Version: "1.0.0"},
+	Components: []spec.Component{{
+		Name: "tool", Required: true,
+		Files: []spec.File{{
+			Source:  "https://example.com/tool_###ZGAP_OS###_###ZGAP_ARCH###.zip",
+			SHA256s: map[string]string{"linux/arm64": "0123..."},
+			Target:  "/opt/tool/tool.zip",
+		}},
+	}},
+}
+c, err := bundle.Create(ctx, bundle.CreateOptions{Spec: p, OS: "linux", Arch: "arm64"})
+
+// Later, offline:
+o, err := bundle.Open(c.Path, "")
+defer o.Close()
+err = bundle.Deploy(ctx, o, target.Local{}, bundle.DeployOptions{})
+```
 
 ## Verification
 

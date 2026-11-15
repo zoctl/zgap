@@ -1,8 +1,8 @@
 // Package bundle builds zgap packages, opens and verifies them, and deploys
 // them to targets.
 //
-// A package is a gzipped tar: zgap.yaml first, checksums.txt second (the
-// sha256 of every other file, zgap.yaml included), then component files
+// A package is a gzipped tar: zgap.json first, checksums.txt second (the
+// sha256 of every other file, zgap.json included), then component files
 // under components/<name>/files/<n>/ and images as an OCI layout under
 // images/.
 package bundle
@@ -27,8 +27,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pkar/zgap/internal/oci"
-	"github.com/pkar/zgap/internal/spec"
+	"github.com/pkar/zgap/oci"
+	"github.com/pkar/zgap/spec"
 )
 
 // ChecksumsFile lists the sha256 of every file in a package.
@@ -36,7 +36,11 @@ const ChecksumsFile = "checksums.txt"
 
 // CreateOptions configure Create.
 type CreateOptions struct {
-	// Dir holds zgap.yaml; relative file sources are relative to it.
+	// Spec is the package to build, from yamlspec.Load or made in Go.
+	// Create works on a copy and leaves it as it was.
+	Spec *spec.Package
+	// Dir is where relative file sources are, usually the zgap.yaml's
+	// directory. Defaults to the current directory.
 	Dir string
 	// OutDir gets the package. Defaults to the current directory.
 	OutDir string
@@ -61,7 +65,7 @@ type Created struct {
 	Size   int64
 }
 
-// Create fetches everything a zgap.yaml names and writes the package.
+// Create fetches everything the spec names and writes the package.
 func Create(ctx context.Context, o CreateOptions) (*Created, error) {
 	if o.Log == nil {
 		o.Log = io.Discard
@@ -78,7 +82,18 @@ func Create(ctx context.Context, o CreateOptions) (*Created, error) {
 	if o.OutDir == "" {
 		o.OutDir = "."
 	}
-	p, err := spec.Load(filepath.Join(o.Dir, spec.FileName))
+	if o.Spec == nil {
+		return nil, fmt.Errorf("create: no package spec")
+	}
+	if err := o.Spec.Validate(); err != nil {
+		return nil, err
+	}
+	// A deep copy through the manifest encoding, which carries every field.
+	b, err := o.Spec.Manifest()
+	if err != nil {
+		return nil, err
+	}
+	p, err := spec.ParseManifest(b)
 	if err != nil {
 		return nil, err
 	}
@@ -167,11 +182,11 @@ func Create(ctx context.Context, o CreateOptions) (*Created, error) {
 	}
 
 	p.Build = &spec.Build{Timestamp: o.Now().UTC().Format(time.RFC3339), Version: o.Version, OS: goos, Architecture: arch}
-	y, err := p.Marshal()
+	y, err := p.Manifest()
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(stage, spec.FileName), y, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(stage, spec.ManifestName), y, 0o644); err != nil {
 		return nil, err
 	}
 	sums, err := checksums(stage)
@@ -410,7 +425,7 @@ func checksums(dir string) ([]byte, error) {
 	return []byte(strings.Join(lines, "\n") + "\n"), nil
 }
 
-// writePackage tars and gzips stage into out: zgap.yaml, checksums.txt,
+// writePackage tars and gzips stage into out: zgap.json, checksums.txt,
 // then everything else in lexical order.
 func writePackage(stage, out string) (*Created, error) {
 	tmp, err := os.CreateTemp(filepath.Dir(out), ".zgap-package-")
@@ -443,7 +458,7 @@ func writePackage(stage, out string) (*Created, error) {
 		_, err = io.Copy(tw, f)
 		return err
 	}
-	for _, name := range []string{spec.FileName, ChecksumsFile} {
+	for _, name := range []string{spec.ManifestName, ChecksumsFile} {
 		entries, err := os.ReadDir(stage)
 		if err != nil {
 			return nil, err
@@ -465,7 +480,7 @@ func writePackage(stage, out string) (*Created, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if rel == spec.FileName || rel == ChecksumsFile {
+		if rel == spec.ManifestName || rel == ChecksumsFile {
 			return nil
 		}
 		return add(rel, d)

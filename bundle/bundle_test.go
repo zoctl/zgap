@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -17,10 +19,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pkar/zgap/internal/oci"
-	"github.com/pkar/zgap/internal/oci/ocitest"
-	"github.com/pkar/zgap/internal/spec"
-	"github.com/pkar/zgap/internal/target"
+	"github.com/pkar/zgap/oci"
+	"github.com/pkar/zgap/oci/ocitest"
+	"github.com/pkar/zgap/spec"
+	"github.com/pkar/zgap/spec/yamlspec"
+	"github.com/pkar/zgap/target"
 )
 
 const testSpec = `kind: ZgapPackage
@@ -131,7 +134,7 @@ func newEnv(t *testing.T) *env {
 func (e *env) create(t *testing.T) *Created {
 	t.Helper()
 	c, err := Create(context.Background(), CreateOptions{
-		Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), OS: "linux", Arch: "arm64",
+		Spec: e.load(t), Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), OS: "linux", Arch: "arm64",
 		HTTP: e.tr.Client(), Images: &oci.Client{HTTP: e.tr.Client()},
 		Version: "test", Now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
 	})
@@ -352,7 +355,7 @@ func TestOpenRejectsTampering(t *testing.T) {
 			return b
 		},
 		"changed spec": func(n string, b []byte) []byte {
-			if n == spec.FileName {
+			if n == spec.ManifestName {
 				return bytes.Replace(b, []byte("hello"), []byte("howdy"), 1)
 			}
 			return b
@@ -427,11 +430,11 @@ func TestCreateChecksSHA256(t *testing.T) {
 	e := newEnv(t)
 	y, _ := os.ReadFile(filepath.Join(e.dir, "zgap.yaml"))
 	os.WriteFile(filepath.Join(e.dir, "zgap.yaml"), bytes.Replace(y, []byte(e.tarSum), []byte(strings.Repeat("0", 64)), 1), 0o644)
-	_, err := Create(context.Background(), CreateOptions{Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), OS: "linux", Arch: "arm64", HTTP: e.tr.Client()})
+	_, err := Create(context.Background(), CreateOptions{Spec: e.load(t), Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), OS: "linux", Arch: "arm64", HTTP: e.tr.Client()})
 	if err == nil || !strings.Contains(err.Error(), "want 0000") {
 		t.Fatalf("got %v", err)
 	}
-	_, err = Create(context.Background(), CreateOptions{Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), OS: "linux", Arch: "riscv64", HTTP: e.tr.Client()})
+	_, err = Create(context.Background(), CreateOptions{Spec: e.load(t), Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), OS: "linux", Arch: "riscv64", HTTP: e.tr.Client()})
 	if err == nil || !strings.Contains(err.Error(), "sha256s has no linux/riscv64") {
 		t.Fatalf("unpinned platform: %v", err)
 	}
@@ -485,5 +488,53 @@ func TestArchiveFromPackageLoads(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+func (e *env) load(t *testing.T) *spec.Package {
+	t.Helper()
+	p, err := yamlspec.Load(filepath.Join(e.dir, spec.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// A program builds the spec in Go, with no zgap.yaml, and Create leaves it
+// as it was: rendering, pins and the build record go on a copy.
+func TestCreateFromGo(t *testing.T) {
+	e := newEnv(t)
+	sum := sha256.Sum256([]byte("#!/bin/sh\n"))
+	p := &spec.Package{
+		Kind:     spec.Kind,
+		Metadata: spec.Metadata{Name: "lib", Version: "1.0.0"},
+		Components: []spec.Component{{
+			Name:     "tool",
+			Required: true,
+			Files: []spec.File{{
+				Source:  "assets/run.sh",
+				SHA256s: map[string]string{"linux/arm64": hex.EncodeToString(sum[:])},
+				Target:  "/opt/tool/run.sh",
+				Mode:    "0755",
+			}},
+		}},
+	}
+	before, _ := p.Manifest()
+	c, err := Create(context.Background(), CreateOptions{Spec: p, Dir: e.dir, OutDir: t.TempDir(), OS: "linux", Arch: "arm64", HTTP: e.tr.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := p.Manifest(); !bytes.Equal(before, after) {
+		t.Fatalf("Create changed the caller's spec:\n%s\n%s", before, after)
+	}
+	got, err := Verify(c.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := got.Components[0].Files[0]; f.SHA256 != hex.EncodeToString(sum[:]) || f.SHA256s != nil || got.Build.OS != "linux" {
+		t.Fatalf("packaged %+v, build %+v", f, got.Build)
+	}
+	if _, err := Create(context.Background(), CreateOptions{Dir: e.dir}); err == nil {
+		t.Fatal("created without a spec")
 	}
 }

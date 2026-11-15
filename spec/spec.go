@@ -1,9 +1,13 @@
-// Package spec defines zgap.yaml, the package definition: metadata,
-// variables and components made of files, images and actions.
+// Package spec defines a zgap package: metadata, variables and components
+// made of files, images and actions. A program can build a Package in Go;
+// package yamlspec reads one from zgap.yaml. Inside a package archive the
+// definition is zgap.json, so reading a package needs only the standard
+// library.
 package spec
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path"
@@ -11,62 +15,63 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
-	"go.yaml.in/yaml/v3"
 )
 
 // Kind is the only accepted value of the kind field.
 const Kind = "ZgapPackage"
 
-// FileName is the package definition inside a package directory and at the
-// start of every package archive.
+// FileName is the package definition in a package source directory.
 const FileName = "zgap.yaml"
 
-// Package is a zgap.yaml.
+// ManifestName is the package definition at the start of every package
+// archive, written by zgap create with the build recorded.
+const ManifestName = "zgap.json"
+
+// Package is a zgap.yaml, or the zgap.json in a package.
 type Package struct {
-	Kind       string      `yaml:"kind"`
-	Metadata   Metadata    `yaml:"metadata"`
-	Build      *Build      `yaml:"build,omitempty"`
-	Variables  []Variable  `yaml:"variables,omitempty"`
-	Components []Component `yaml:"components"`
+	Kind       string      `json:"kind" yaml:"kind"`
+	Metadata   Metadata    `json:"metadata" yaml:"metadata"`
+	Build      *Build      `json:"build,omitempty" yaml:"build,omitempty"`
+	Variables  []Variable  `json:"variables,omitempty" yaml:"variables,omitempty"`
+	Components []Component `json:"components" yaml:"components"`
 }
 
 // Metadata names the package.
 type Metadata struct {
-	Name         string `yaml:"name"`
-	Version      string `yaml:"version,omitempty"`
-	Description  string `yaml:"description,omitempty"`
-	OS           string `yaml:"os,omitempty"`
-	Architecture string `yaml:"architecture,omitempty"`
+	Name         string `json:"name" yaml:"name"`
+	Version      string `json:"version,omitempty" yaml:"version,omitempty"`
+	Description  string `json:"description,omitempty" yaml:"description,omitempty"`
+	OS           string `json:"os,omitempty" yaml:"os,omitempty"`
+	Architecture string `json:"architecture,omitempty" yaml:"architecture,omitempty"`
 }
 
 // Build is written by zgap create.
 type Build struct {
-	Timestamp    string `yaml:"timestamp"`
-	Version      string `yaml:"version"`
-	OS           string `yaml:"os"`
-	Architecture string `yaml:"architecture"`
+	Timestamp    string `json:"timestamp" yaml:"timestamp"`
+	Version      string `json:"version" yaml:"version"`
+	OS           string `json:"os" yaml:"os"`
+	Architecture string `json:"architecture" yaml:"architecture"`
 }
 
 // Variable is set at deploy time with --set NAME=value. Files with template
 // true get ###ZGAP_VAR_NAME### replaced, actions get $ZGAP_VAR_NAME.
 type Variable struct {
-	Name        string `yaml:"name"`
-	Description string `yaml:"description,omitempty"`
-	Default     string `yaml:"default,omitempty"`
-	Required    bool   `yaml:"required,omitempty"`
+	Name        string `json:"name" yaml:"name"`
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+	Default     string `json:"default,omitempty" yaml:"default,omitempty"`
+	Required    bool   `json:"required,omitempty" yaml:"required,omitempty"`
 }
 
 // Component is a unit of deployment. Required components always deploy,
 // default ones deploy when --components isn't given, the rest only by name.
 type Component struct {
-	Name        string   `yaml:"name"`
-	Description string   `yaml:"description,omitempty"`
-	Required    bool     `yaml:"required,omitempty"`
-	Default     bool     `yaml:"default,omitempty"`
-	Files       []File   `yaml:"files,omitempty"`
-	Images      []string `yaml:"images,omitempty"`
-	Actions     Actions  `yaml:"actions,omitempty"`
+	Name        string   `json:"name" yaml:"name"`
+	Description string   `json:"description,omitempty" yaml:"description,omitempty"`
+	Required    bool     `json:"required,omitempty" yaml:"required,omitempty"`
+	Default     bool     `json:"default,omitempty" yaml:"default,omitempty"`
+	Files       []File   `json:"files,omitempty" yaml:"files,omitempty"`
+	Images      []string `json:"images,omitempty" yaml:"images,omitempty"`
+	Actions     Actions  `json:"actions,omitzero" yaml:"actions,omitempty"`
 }
 
 // File is fetched at create time from Source (a URL, a local file or a local
@@ -74,35 +79,35 @@ type Component struct {
 // ###ZGAP_ARCH### in Source, SHA256 and Extract become the package's OS and
 // architecture at create time.
 type File struct {
-	Source string `yaml:"source"`
-	SHA256 string `yaml:"sha256,omitempty"`
+	Source string `json:"source" yaml:"source"`
+	SHA256 string `json:"sha256,omitempty" yaml:"sha256,omitempty"`
 	// SHA256s pins one sum per os/arch for a source that names
 	// ###ZGAP_OS### or ###ZGAP_ARCH###. Packaging for a platform missing
 	// from it is an error.
-	SHA256s  map[string]string `yaml:"sha256s,omitempty"`
-	Extract  string            `yaml:"extract,omitempty"`
-	Target   string            `yaml:"target"`
-	Mode     string            `yaml:"mode,omitempty"`
-	Template bool              `yaml:"template,omitempty"`
+	SHA256s  map[string]string `json:"sha256s,omitempty" yaml:"sha256s,omitempty"`
+	Extract  string            `json:"extract,omitempty" yaml:"extract,omitempty"`
+	Target   string            `json:"target" yaml:"target"`
+	Mode     string            `json:"mode,omitempty" yaml:"mode,omitempty"`
+	Template bool              `json:"template,omitempty" yaml:"template,omitempty"`
 
 	// Set by zgap create.
-	Path string `yaml:"path,omitempty"`
-	Dir  bool   `yaml:"dir,omitempty"`
+	Path string `json:"path,omitempty" yaml:"path,omitempty"`
+	Dir  bool   `json:"dir,omitempty" yaml:"dir,omitempty"`
 }
 
 // Actions run on the target around a component's files and images.
 type Actions struct {
-	Before    []Action `yaml:"before,omitempty"`
-	After     []Action `yaml:"after,omitempty"`
-	OnFailure []Action `yaml:"onFailure,omitempty"`
+	Before    []Action `json:"before,omitempty" yaml:"before,omitempty"`
+	After     []Action `json:"after,omitempty" yaml:"after,omitempty"`
+	OnFailure []Action `json:"onFailure,omitempty" yaml:"onFailure,omitempty"`
 }
 
 // Action is a shell command run with sh -c on the target.
 type Action struct {
-	Cmd         string `yaml:"cmd"`
-	Dir         string `yaml:"dir,omitempty"`
-	Description string `yaml:"description,omitempty"`
-	SetVariable string `yaml:"setVariable,omitempty"`
+	Cmd         string `json:"cmd" yaml:"cmd"`
+	Dir         string `json:"dir,omitempty" yaml:"dir,omitempty"`
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+	SetVariable string `json:"setVariable,omitempty" yaml:"setVariable,omitempty"`
 }
 
 var (
@@ -113,26 +118,17 @@ var (
 	PlatformPart = regexp.MustCompile(`^[a-z0-9]+$`)
 )
 
-// Load reads and validates a zgap.yaml.
-func Load(file string) (*Package, error) {
-	b, err := os.ReadFile(file)
-	if err != nil {
-		return nil, err
-	}
-	p, err := Parse(b)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", file, err)
-	}
-	return p, nil
-}
-
-// Parse decodes and validates a zgap.yaml. Unknown fields are errors.
-func Parse(b []byte) (*Package, error) {
+// ParseManifest decodes and validates a package's zgap.json. Unknown fields
+// and trailing data are errors.
+func ParseManifest(b []byte) (*Package, error) {
 	var p Package
-	dec := yaml.NewDecoder(bytes.NewReader(b))
-	dec.KnownFields(true)
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
 		return nil, err
+	}
+	if dec.More() {
+		return nil, fmt.Errorf("%s: data after the package", ManifestName)
 	}
 	if err := p.Validate(); err != nil {
 		return nil, err
@@ -140,18 +136,13 @@ func Parse(b []byte) (*Package, error) {
 	return &p, nil
 }
 
-// Marshal encodes the package as YAML.
-func (p *Package) Marshal() ([]byte, error) {
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(p); err != nil {
+// Manifest encodes the package as a zgap.json.
+func (p *Package) Manifest() ([]byte, error) {
+	b, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
 		return nil, err
 	}
-	if err := enc.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return append(b, '\n'), nil
 }
 
 // Validate checks names, paths, modes and references between fields.
