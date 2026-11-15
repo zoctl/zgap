@@ -92,16 +92,22 @@ func Dial(ctx context.Context, dest string, o Options) (*SSH, error) {
 	if hc.HostName != "" {
 		host = hc.HostName
 	}
+	localUser := ""
+	if u, err := user.Current(); err == nil {
+		localUser = u.Username
+	}
 	if d.User == "" {
 		d.User = hc.User
 	}
 	if d.User == "" {
-		if u, err := user.Current(); err == nil {
-			d.User = u.Username
-		}
+		d.User = localUser
 	}
 	if d.Port == 0 && hc.Port != "" {
-		d.Port, _ = strconv.Atoi(hc.Port)
+		n, err := strconv.Atoi(hc.Port)
+		if err != nil || n <= 0 || n > 65535 {
+			return nil, fmt.Errorf("ssh %s: %s: Port %q is not a port", dest, cfgFile, hc.Port)
+		}
+		d.Port = n
 	}
 	if d.Port == 0 {
 		d.Port = 22
@@ -118,7 +124,9 @@ func Dial(ctx context.Context, dest string, o Options) (*SSH, error) {
 	if signers == nil {
 		files := o.IdentityFiles
 		if len(files) == 0 {
-			files = hc.IdentityFiles
+			for _, f := range hc.IdentityFiles {
+				files = append(files, identityFile(f, home, host, d.Host, d.User, localUser))
+			}
 		}
 		if len(files) == 0 {
 			for _, n := range []string{"id_ed25519", "id_ecdsa", "id_rsa"} {

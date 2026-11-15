@@ -88,16 +88,26 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 var commands = map[string]bool{"create": true, "inspect": true, "verify": true, "deploy": true, "serve": true, "version": true}
 
+// boolFlags are the flags, across every command, that take no value.
+// TestBoolFlags checks the list against each command's flags.
+var boolFlags = map[string]bool{"insecure": true, "sudo": true, "dry-run": true, "h": true, "help": true}
+
 // command splits off the command. Flags may come before it, as in
 // zgap --dry-run deploy pkg: they go to the command, which takes flags
-// anywhere.
+// anywhere. A flag's value is never the command, so with
+// zgap --target create deploy pkg, create is a host.
 func command(args []string) (string, []string) {
-	if strings.HasPrefix(args[0], "-") {
-		for i, a := range args {
-			if commands[a] {
-				rest := append(append([]string{}, args[:i]...), args[i+1:]...)
-				return a, rest
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" || !strings.HasPrefix(a, "-") || a == "-" {
+			if commands[a] || i == 0 {
+				return a, append(append([]string{}, args[:i]...), args[i+1:]...)
 			}
+			break
+		}
+		name := strings.TrimLeft(a, "-")
+		if !strings.Contains(name, "=") && !boolFlags[name] {
+			i++ // skip the value
 		}
 	}
 	return args[0], args[1:]

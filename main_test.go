@@ -7,8 +7,11 @@ import (
 	"flag"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -123,6 +126,48 @@ func TestSize(t *testing.T) {
 	for n, want := range map[int64]string{12: "12 B", 2048: "2.0 KiB", 5 << 20: "5.0 MiB", 3 << 30: "3.0 GiB"} {
 		if got := size(n); got != want {
 			t.Errorf("size(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+// TestBoolFlags keeps boolFlags in step with the flags each command
+// defines: command steps over the value of any other flag.
+func TestBoolFlags(t *testing.T) {
+	line := regexp.MustCompile(`^  -(\S+)(?: (\S+))?$`)
+	got := map[string]bool{"h": true, "help": true}
+	for cmd := range commands {
+		if cmd == "version" {
+			continue
+		}
+		var out, errb bytes.Buffer
+		if err := run(context.Background(), []string{cmd, "-h"}, &out, &errb); !errors.Is(err, flag.ErrHelp) {
+			t.Fatalf("%s -h: %v", cmd, err)
+		}
+		for _, l := range strings.Split(errb.String(), "\n") {
+			if m := line.FindStringSubmatch(l); m != nil && m[2] == "" {
+				got[m[1]] = true
+			}
+		}
+	}
+	if !maps.Equal(got, boolFlags) {
+		t.Fatalf("boolean flags are %v, boolFlags has %v", slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(boolFlags)))
+	}
+}
+
+func TestCommand(t *testing.T) {
+	for in, want := range map[string]string{
+		"deploy pkg":                       "deploy|pkg",
+		"--dry-run deploy pkg":             "deploy|--dry-run pkg",
+		"--target create deploy pkg":       "deploy|--target create pkg",
+		"--set=A=deploy --sudo deploy pkg": "deploy|--set=A=deploy --sudo pkg",
+		"-o verify create dir":             "create|-o verify dir",
+		"bogus x":                          "bogus|x",
+		"-h":                               "-h|",
+		"--dry-run pkg.tar.gz":             "--dry-run|pkg.tar.gz",
+	} {
+		cmd, rest := command(strings.Fields(in))
+		if got := cmd + "|" + strings.Join(rest, " "); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
 		}
 	}
 }

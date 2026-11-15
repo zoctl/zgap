@@ -133,7 +133,7 @@ Host *
 `), 0o600)
 	hc := readSSHConfig(file, "edge-1", "/home/me")
 	if hc.HostName != "edge-1.internal" || hc.User != "ops" || hc.Port != "2200" ||
-		strings.Join(hc.IdentityFiles, ",") != "/home/me/.ssh/edge,/home/me/.ssh/id_all" {
+		strings.Join(hc.IdentityFiles, ",") != "~/.ssh/edge,%d/.ssh/id_all" {
 		t.Fatalf("edge-1: %+v", hc)
 	}
 	if hc := readSSHConfig(file, "edge-skip", "/home/me"); hc.HostName != "" || hc.User != "fallback" {
@@ -250,5 +250,35 @@ func serveSSH(c net.Conn, cfg *ssh.ServerConfig) {
 				ch.Close()
 			}
 		}()
+	}
+}
+
+func TestIdentityFileTokens(t *testing.T) {
+	for in, want := range map[string]string{
+		"~/.ssh/edge":            "/home/me/.ssh/edge",
+		"%d/.ssh/id_%r@%h":       "/home/me/.ssh/id_ops@edge-1.internal",
+		"~/.ssh/%n-%u":           "/home/me/.ssh/edge-1-me",
+		"/keys/100%%-%x":         "/keys/100%-%x",
+		"/keys/trailing%":        "/keys/trailing%",
+		"/keys/%h":               "/keys/edge-1.internal",
+		"/keys/no-tokens-at-all": "/keys/no-tokens-at-all",
+	} {
+		if got := identityFile(in, "/home/me", "edge-1.internal", "edge-1", "ops", "me"); got != want {
+			t.Errorf("%s: got %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestDialRefusesBadConfigPort(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "config")
+	os.WriteFile(file, []byte("Host box\n  Port twenty-two\n"), 0o600)
+	signer, _ := ssh.NewSignerFromKey(ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)))
+	_, err := Dial(context.Background(), "box", Options{ConfigFile: file, Signers: []ssh.Signer{signer},
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			t.Fatal("dialed with a bad port")
+			return nil, nil
+		}})
+	if err == nil || !strings.Contains(err.Error(), `Port "twenty-two" is not a port`) {
+		t.Fatalf("got %v", err)
 	}
 }

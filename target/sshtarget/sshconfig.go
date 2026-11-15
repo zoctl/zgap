@@ -47,7 +47,7 @@ func readSSHConfig(file, host, home string) hostConfig {
 		switch key {
 		case "hostname":
 			if hc.HostName == "" {
-				hc.HostName = strings.ReplaceAll(val, "%h", host)
+				hc.HostName = expandTokens(val, map[byte]string{'h': host})
 			}
 		case "user":
 			if hc.User == "" {
@@ -58,14 +58,48 @@ func readSSHConfig(file, host, home string) hostConfig {
 				hc.Port = val
 			}
 		case "identityfile":
-			p := strings.ReplaceAll(val, "%d", home)
-			if p == "~" || strings.HasPrefix(p, "~/") {
-				p = filepath.Join(home, strings.TrimPrefix(p, "~"))
-			}
-			hc.IdentityFiles = append(hc.IdentityFiles, p)
+			// Expanded by identityFile once the user is known: a later
+			// block can still set it.
+			hc.IdentityFiles = append(hc.IdentityFiles, val)
 		}
 	}
 	return hc
+}
+
+// identityFile expands an IdentityFile the way ssh does: ~ and %d are the
+// local home, %h the remote host name, %n the host as given, %r the remote
+// user, %u the local user, %% a percent sign.
+func identityFile(p, home, hostName, alias, remoteUser, localUser string) string {
+	p = expandTokens(p, map[byte]string{'d': home, 'h': hostName, 'n': alias, 'r': remoteUser, 'u': localUser})
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		p = filepath.Join(home, strings.TrimPrefix(p, "~"))
+	}
+	return p
+}
+
+// expandTokens replaces %x for each x in vals and %% with %, in one pass so
+// a value holding % is left alone. Unknown tokens stay as they are.
+func expandTokens(s string, vals map[byte]string) string {
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' || i+1 == len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		c := s[i+1]
+		if v, ok := vals[c]; ok {
+			b.WriteString(v)
+		} else if c == '%' {
+			b.WriteByte('%')
+		} else {
+			b.WriteString(s[i : i+2])
+		}
+		i++
+	}
+	return b.String()
 }
 
 func splitConfigLine(line string) (string, string) {
