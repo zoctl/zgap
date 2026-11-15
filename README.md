@@ -159,9 +159,9 @@ escapes the directory.
 
 ## From Go
 
-`spec`, `bundle`, `oci` and `target` import only the standard library
-(`TestLibraryIsStdlib` keeps it so), so a program with no other
-dependencies can build and install packages itself. Add
+`spec`, `bundle`, `oci` and `target`, tests included, import only the
+standard library (`TestLibraryIsStdlib` keeps it so), so a program with
+no other dependencies can build and install packages itself. Add
 `spec/yamlspec` to read `zgap.yaml`, `target/sshtarget` for SSH.
 
 ```go

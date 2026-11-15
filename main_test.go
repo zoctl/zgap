@@ -22,7 +22,9 @@ import (
 var stdlibOnly = []string{"spec", "bundle", "oci", "oci/ocitest", "target"}
 
 // TestLibraryIsStdlib keeps those packages free of third-party imports, so
-// a standard-library-only program can use them.
+// a standard-library-only program can use them. Their tests count too: go
+// mod tidy in a module that imports bundle reads bundle's tests, and a
+// YAML import there lands the YAML module in that module's go.sum.
 func TestLibraryIsStdlib(t *testing.T) {
 	const module = "github.com/pkar/zgap/"
 	allowed := map[string]bool{}
@@ -35,9 +37,6 @@ func TestLibraryIsStdlib(t *testing.T) {
 			t.Fatalf("%s: no Go files", dir)
 		}
 		for _, file := range files {
-			if strings.HasSuffix(file, "_test.go") {
-				continue
-			}
 			f, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.ImportsOnly)
 			if err != nil {
 				t.Fatal(err)

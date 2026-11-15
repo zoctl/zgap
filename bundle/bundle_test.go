@@ -22,64 +22,65 @@ import (
 	"github.com/pkar/zgap/oci"
 	"github.com/pkar/zgap/oci/ocitest"
 	"github.com/pkar/zgap/spec"
-	"github.com/pkar/zgap/spec/yamlspec"
 	"github.com/pkar/zgap/target"
 )
 
-const testSpec = `kind: ZgapPackage
-metadata:
-  name: demo
-  version: 1.2.3
-variables:
-  - name: PREFIX
-    required: true
-  - name: GREETING
-    default: hello
-components:
-  - name: app
-    required: true
-    files:
-      - source: app.conf
-        target: "###ZGAP_VAR_PREFIX###/etc/app.conf"
-        template: true
-        mode: "0600"
-      - source: https://files.test/releases/app-1.2.3-###ZGAP_OS###.tar.gz
-        sha256s:
-          linux/arm64: SHA
-          darwin/arm64: 0000000000000000000000000000000000000000000000000000000000000000
-        extract: app-1.2.3/bin/app
-        target: "###ZGAP_VAR_PREFIX###/bin/app"
-      - source: https://files.test/releases/web-###ZGAP_ARCH###.zip
-        extract: site
-        target: "###ZGAP_VAR_PREFIX###/www"
-      - source: assets
-        target: "###ZGAP_VAR_PREFIX###/assets"
-    images:
-      - registry.test/team/app:1.2.3
-    actions:
-      before:
-        - cmd: mkdir -p "$ZGAP_VAR_PREFIX" && echo before >> "$ZGAP_VAR_PREFIX/log"
-      after:
-        - cmd: echo world
-          setVariable: WHO
-        - cmd: echo "$ZGAP_VAR_GREETING $ZGAP_VAR_WHO from $ZGAP_COMPONENT on $ZGAP_OS/$ZGAP_ARCH" > "$ZGAP_VAR_PREFIX/greeting"
-  - name: extra
-    files:
-      - source: app.conf
-        target: "###ZGAP_VAR_PREFIX###/extra.conf"
-  - name: broken
-    actions:
-      after:
-        - cmd: exit 3
-      onFailure:
-        - cmd: echo cleaned > "$ZGAP_VAR_PREFIX/failed"
-`
+// testSpec is built in Go, not read from YAML: bundle's tests import only
+// zgap and the standard library, so a module that imports bundle gets no
+// YAML module in its go.sum. yamlspec's tests cover the YAML side.
+func testSpec(tarSum string) *spec.Package {
+	return &spec.Package{
+		Kind:     spec.Kind,
+		Metadata: spec.Metadata{Name: "demo", Version: "1.2.3"},
+		Variables: []spec.Variable{
+			{Name: "PREFIX", Required: true},
+			{Name: "GREETING", Default: "hello"},
+		},
+		Components: []spec.Component{
+			{
+				Name:     "app",
+				Required: true,
+				Files: []spec.File{
+					{Source: "app.conf", Target: "###ZGAP_VAR_PREFIX###/etc/app.conf", Template: true, Mode: "0600"},
+					{
+						Source: "https://files.test/releases/app-1.2.3-###ZGAP_OS###.tar.gz",
+						SHA256s: map[string]string{
+							"linux/arm64":  tarSum,
+							"darwin/arm64": strings.Repeat("0", 64),
+						},
+						Extract: "app-1.2.3/bin/app",
+						Target:  "###ZGAP_VAR_PREFIX###/bin/app",
+					},
+					{Source: "https://files.test/releases/web-###ZGAP_ARCH###.zip", Extract: "site", Target: "###ZGAP_VAR_PREFIX###/www"},
+					{Source: "assets", Target: "###ZGAP_VAR_PREFIX###/assets"},
+				},
+				Images: []string{"registry.test/team/app:1.2.3"},
+				Actions: spec.Actions{
+					Before: []spec.Action{{Cmd: `mkdir -p "$ZGAP_VAR_PREFIX" && echo before >> "$ZGAP_VAR_PREFIX/log"`}},
+					After: []spec.Action{
+						{Cmd: "echo world", SetVariable: "WHO"},
+						{Cmd: `echo "$ZGAP_VAR_GREETING $ZGAP_VAR_WHO from $ZGAP_COMPONENT on $ZGAP_OS/$ZGAP_ARCH" > "$ZGAP_VAR_PREFIX/greeting"`},
+					},
+				},
+			},
+			{Name: "extra", Files: []spec.File{{Source: "app.conf", Target: "###ZGAP_VAR_PREFIX###/extra.conf"}}},
+			{
+				Name: "broken",
+				Actions: spec.Actions{
+					After:     []spec.Action{{Cmd: "exit 3"}},
+					OnFailure: []spec.Action{{Cmd: `echo cleaned > "$ZGAP_VAR_PREFIX/failed"`}},
+				},
+			},
+		},
+	}
+}
 
 type env struct {
 	dir    string
 	tr     ocitest.Transport
 	reg    *ocitest.Registry
 	tarSum string
+	spec   *spec.Package
 }
 
 func tgz(t *testing.T, files map[string]string, modes map[string]int64) []byte {
@@ -123,7 +124,7 @@ func newEnv(t *testing.T) *env {
 	e.reg.AddIndex("team/app", "1.2.3", []ocitest.Image{img}, []string{"linux/arm64"})
 	e.tr = ocitest.Transport{"files.test": files, "registry.test": e.reg}
 
-	os.WriteFile(filepath.Join(e.dir, "zgap.yaml"), []byte(strings.Replace(testSpec, "SHA", e.tarSum, 1)), 0o644)
+	e.spec = testSpec(e.tarSum)
 	os.WriteFile(filepath.Join(e.dir, "app.conf"), []byte("greeting=###ZGAP_VAR_GREETING###\nprefix=###ZGAP_VAR_PREFIX###\n"), 0o644)
 	os.MkdirAll(filepath.Join(e.dir, "assets", "img"), 0o755)
 	os.WriteFile(filepath.Join(e.dir, "assets", "img", "logo.svg"), []byte("<svg/>"), 0o644)
@@ -428,8 +429,7 @@ func TestOpenRejectsInjectedEntries(t *testing.T) {
 
 func TestCreateChecksSHA256(t *testing.T) {
 	e := newEnv(t)
-	y, _ := os.ReadFile(filepath.Join(e.dir, "zgap.yaml"))
-	os.WriteFile(filepath.Join(e.dir, "zgap.yaml"), bytes.Replace(y, []byte(e.tarSum), []byte(strings.Repeat("0", 64)), 1), 0o644)
+	e.spec.Components[0].Files[1].SHA256s["linux/arm64"] = strings.Repeat("0", 64)
 	_, err := Create(context.Background(), CreateOptions{Spec: e.load(t), Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), OS: "linux", Arch: "arm64", HTTP: e.tr.Client()})
 	if err == nil || !strings.Contains(err.Error(), "want 0000") {
 		t.Fatalf("got %v", err)
@@ -493,11 +493,10 @@ func TestArchiveFromPackageLoads(t *testing.T) {
 
 func (e *env) load(t *testing.T) *spec.Package {
 	t.Helper()
-	p, err := yamlspec.Load(filepath.Join(e.dir, spec.FileName))
-	if err != nil {
+	if err := e.spec.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	return p
+	return e.spec
 }
 
 // A program builds the spec in Go, with no zgap.yaml, and Create leaves it
