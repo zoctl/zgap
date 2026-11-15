@@ -367,6 +367,13 @@ func TestOpenRejectsTampering(t *testing.T) {
 			}
 			return b
 		},
+		"listed twice": func(n string, b []byte) []byte {
+			if n == ChecksumsFile {
+				first, _, _ := bytes.Cut(b, []byte("\n"))
+				return append(append(b, first...), '\n')
+			}
+			return b
+		},
 		"unchanged": func(n string, b []byte) []byte { return b },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -555,5 +562,32 @@ func TestOpenOlderPackage(t *testing.T) {
 	}
 	if _, err := Open(old, t.TempDir()); err == nil || !strings.Contains(err.Error(), "older zgap") {
 		t.Fatalf("Open: %v", err)
+	}
+}
+
+// With source . and the package written to the same directory, the stage
+// is inside the source: Create skips it instead of copying it into itself.
+func TestCreateSourceDirHoldsOutDir(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o644)
+	p := &spec.Package{Kind: spec.Kind, Metadata: spec.Metadata{Name: "tree"}, Components: []spec.Component{
+		{Name: "app", Required: true, Files: []spec.File{{Source: ".", Target: "/opt/tree"}}},
+	}}
+	c, err := Create(context.Background(), CreateOptions{Spec: p, Dir: dir, OutDir: dir, OS: "linux", Arch: "arm64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := Open(c.Path, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	entries, _ := os.ReadDir(filepath.Join(o.Dir, filepath.FromSlash(o.Spec.Components[0].Files[0].Path)))
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if strings.Join(names, ",") != "a.txt" {
+		t.Fatalf("copied %v, want just a.txt", names)
 	}
 }

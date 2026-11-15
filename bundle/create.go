@@ -263,7 +263,7 @@ func fetchFile(ctx context.Context, o CreateOptions, f *spec.File, stage, rel st
 			}
 			fmt.Fprintf(o.Log, "copy %s/\n", f.Source)
 			f.Path, f.Dir = rel+"/dir", true
-			return copyTree(src, filepath.Join(dst, "dir"))
+			return copyTree(src, filepath.Join(dst, "dir"), stage)
 		}
 		if f.SHA256 != "" {
 			sum, err := fileSHA256(src)
@@ -374,10 +374,21 @@ func normMode(m fs.FileMode) fs.FileMode {
 	return 0o644
 }
 
-func copyTree(src, dst string) error {
+// copyTree copies src to dst, skipping the stage directory: with source .
+// and the package written to the same directory, the stage is inside src.
+func copyTree(src, dst, stage string) error {
+	stageInfo, err := os.Stat(stage)
+	if err != nil {
+		return err
+	}
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if d.IsDir() {
+			if info, err := d.Info(); err == nil && os.SameFile(info, stageInfo) {
+				return filepath.SkipDir
+			}
 		}
 		rel, err := filepath.Rel(src, p)
 		if err != nil {

@@ -46,14 +46,15 @@ func Script(env map[string]string, dir, cmd string) string {
 }
 
 // WriteFile writes r to name on the target with mode, creating parent
-// directories. The file is written next to name and renamed over it.
+// directories. The file is written next to name and renamed over it. A
+// directory at name is an error: mv would move the file into it.
 func WriteFile(ctx context.Context, t Target, name string, mode os.FileMode, r io.Reader) error {
 	if !path.IsAbs(name) {
 		return fmt.Errorf("target path %q is not absolute", name)
 	}
-	tmp := Quote(name + ".zgap-tmp")
-	script := fmt.Sprintf("set -e\nmkdir -p %s\ncat > %s || { rm -f %s; exit 1; }\nchmod %o %s\nmv -f %s %s\n",
-		Quote(path.Dir(name)), tmp, tmp, mode.Perm(), tmp, tmp, Quote(name))
+	q, tmp := Quote(name), Quote(name+".zgap-tmp")
+	script := fmt.Sprintf("set -e\nif [ -d %s ]; then echo %s >&2; exit 1; fi\nmkdir -p %s\ncat > %s || { rm -f %s; exit 1; }\nchmod %o %s || { rm -f %s; exit 1; }\nmv -f %s %s\n",
+		q, Quote(name+" is a directory"), Quote(path.Dir(name)), tmp, tmp, mode.Perm(), tmp, tmp, tmp, q)
 	var stderr strings.Builder
 	if err := t.Run(ctx, script, r, io.Discard, &stderr); err != nil {
 		return fmt.Errorf("write %s on %s: %w%s", name, t.Name(), err, detail(stderr.String()))

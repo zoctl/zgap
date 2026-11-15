@@ -127,6 +127,9 @@ func extract(file, dir string) (*spec.Package, error) {
 		if err := safeName(name); err != nil {
 			return nil, err
 		}
+		if _, dup := sums[name]; dup {
+			return nil, fmt.Errorf("%s lists %s twice", ChecksumsFile, name)
+		}
 		sums[name] = sum
 	}
 	seen := map[string]bool{}

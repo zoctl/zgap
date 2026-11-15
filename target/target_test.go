@@ -68,6 +68,14 @@ func TestWriteFile(t *testing.T) {
 		if err := WriteFile(context.Background(), tg, "relative", 0o644, strings.NewReader("")); err == nil {
 			t.Fatal("wrote a relative path")
 		}
+		dir := filepath.Join(t.TempDir(), "taken")
+		os.Mkdir(dir, 0o755)
+		if err := WriteFile(context.Background(), tg, dir, 0o644, strings.NewReader("x")); err == nil || !strings.Contains(err.Error(), "is a directory") {
+			t.Fatalf("onto a directory: %v", err)
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Fatalf("wrote into the directory: %v", entries)
+		}
 	})
 }
 
