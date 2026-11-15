@@ -151,6 +151,9 @@ func (l *Layout) WriteBlob(digest string, size int64, r io.Reader) error {
 	if got := "sha256:" + hex.EncodeToString(h.Sum(nil)); got != digest {
 		return fmt.Errorf("blob %s: content hashes to %s", digest, got)
 	}
+	if err := os.Chmod(f.Name(), 0o644); err != nil {
+		return err
+	}
 	return os.Rename(f.Name(), p)
 }
 

@@ -28,6 +28,9 @@ type Client struct {
 	tokens map[string]string // registry|repository|actions -> Authorization
 }
 
+// maxManifest bounds a manifest or index read from a registry.
+const maxManifest = 8 << 20
+
 const manifestAccept = MediaTypeOCIIndex + ", " + MediaTypeOCIManifest + ", " + MediaTypeDockerList + ", " + MediaTypeDockerManifest
 
 func (c *Client) httpClient() *http.Client {
@@ -252,9 +255,12 @@ func (c *Client) fetchManifest(ctx context.Context, ref Reference, tagOrDigest s
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", statusError(ref.Name()+":"+tagOrDigest, resp)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxManifest+1))
 	if err != nil {
 		return nil, "", err
+	}
+	if len(b) > maxManifest {
+		return nil, "", fmt.Errorf("%s:%s: manifest is over %d MiB", ref.Name(), tagOrDigest, maxManifest>>20)
 	}
 	if strings.HasPrefix(tagOrDigest, "sha256:") && Digest(b) != tagOrDigest {
 		return nil, "", fmt.Errorf("%s@%s: manifest hashes to %s", ref.Name(), tagOrDigest, Digest(b))
@@ -302,13 +308,14 @@ func (c *Client) Pull(ctx context.Context, ref Reference, platform Platform, l *
 		}
 		var pick *Descriptor
 		var have []string
+		best := 0
 		for i, d := range idx.Manifests {
 			if d.Platform == nil {
 				continue
 			}
 			have = append(have, d.Platform.String())
-			if pick == nil && platform.matches(*d.Platform) {
-				pick = &idx.Manifests[i]
+			if r := platform.rank(*d.Platform); r > best {
+				pick, best = &idx.Manifests[i], r
 			}
 		}
 		if pick == nil {
@@ -346,6 +353,10 @@ func (c *Client) Pull(ctx context.Context, ref Reference, platform Platform, l *
 	}
 	var p Platform
 	if json.Unmarshal(cfg, &p) == nil && p.OS != "" && p.Architecture != "" {
+		// A tag on a single manifest, not an index, can be any platform.
+		if platform.rank(p) == 0 {
+			return Descriptor{}, fmt.Errorf("%s is a %s image, not %s", ref, p, platform)
+		}
 		desc.Platform = &p
 	} else {
 		desc.Platform = &platform

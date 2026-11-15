@@ -6,6 +6,7 @@ package oci
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -143,14 +144,36 @@ func (p Platform) String() string {
 	return s
 }
 
-// matches reports whether an image built for have runs on p. An empty
-// variant on p matches any variant.
-func (p Platform) matches(have Platform) bool {
+// normalize fills in the variant the way containerd does: arm without one
+// is arm/v7, arm64 is arm64/v8.
+func (p Platform) normalize() Platform {
+	switch {
+	case p.Architecture == "arm" && p.Variant == "":
+		p.Variant = "v7"
+	case p.Architecture == "arm64" && p.Variant == "":
+		p.Variant = "v8"
+	}
+	return p
+}
+
+// rank is how well an image built for have suits a machine that is p: 0
+// if it doesn't run there, higher is better. An exact match beats an
+// older arm variant, which an arm machine still runs (v7 takes v6, then
+// v5), as containerd picks them.
+func (p Platform) rank(have Platform) int {
+	p, have = p.normalize(), have.normalize()
 	if p.OS != have.OS || p.Architecture != have.Architecture {
-		return false
+		return 0
 	}
-	if p.Variant == "" || p.Variant == have.Variant {
-		return true
+	if p.Variant == have.Variant {
+		return 100
 	}
-	return p.Architecture == "arm64" && have.Variant == "" && p.Variant == "v8"
+	if p.Architecture == "arm" {
+		want, err1 := strconv.Atoi(strings.TrimPrefix(p.Variant, "v"))
+		got, err2 := strconv.Atoi(strings.TrimPrefix(have.Variant, "v"))
+		if err1 == nil && err2 == nil && got > 0 && got < want {
+			return got
+		}
+	}
+	return 0
 }

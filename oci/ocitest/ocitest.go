@@ -157,15 +157,19 @@ func (r *Registry) AddImage(repo, os, arch string, files map[string]string) Imag
 }
 
 // AddIndex stores an index of images under repo:tag, each entry labelled
-// with the platform from platforms (os/arch).
+// with the platform from platforms (os/arch[/variant]).
 func (r *Registry) AddIndex(repo, tag string, imgs []Image, platforms []string) string {
 	var ms []any
 	for i, img := range imgs {
-		os, arch, _ := strings.Cut(platforms[i], "/")
+		parts := strings.SplitN(platforms[i], "/", 3)
+		plat := map[string]string{"os": parts[0], "architecture": parts[1]}
+		if len(parts) == 3 {
+			plat["variant"] = parts[2]
+		}
 		ms = append(ms, map[string]any{
 			"mediaType": "application/vnd.oci.image.manifest.v1+json",
 			"digest":    img.Digest, "size": len(img.Manifest),
-			"platform": map[string]string{"os": os, "architecture": arch},
+			"platform": plat,
 		})
 	}
 	b, _ := json.Marshal(map[string]any{"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": ms})

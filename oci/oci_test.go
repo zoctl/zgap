@@ -129,6 +129,10 @@ func TestWriteBlobChecksContent(t *testing.T) {
 	if err := l.WriteBlob(Digest([]byte("a")), 1, strings.NewReader("a")); err != nil {
 		t.Fatal(err)
 	}
+	p, _ := l.BlobPath(Digest([]byte("a")))
+	if st, err := os.Stat(p); err != nil || st.Mode().Perm() != 0o644 {
+		t.Fatalf("blob mode %v %v, want 0644", st.Mode(), err)
+	}
 }
 
 // pulled returns a layout holding app:1.0 for amd64 with its index entry.
@@ -324,5 +328,65 @@ func TestBasicAuth(t *testing.T) {
 	c.tokens = nil
 	if _, err := c.Pull(context.Background(), ref, Platform{OS: "linux", Architecture: "amd64"}, &Layout{Root: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "needs a login") {
 		t.Fatalf("anonymous pull from a basic-auth registry: %v", err)
+	}
+}
+
+func TestPlatformRank(t *testing.T) {
+	arm := func(v string) Platform { return Platform{OS: "linux", Architecture: "arm", Variant: v} }
+	for _, tc := range []struct {
+		want, have Platform
+		ok         bool
+	}{
+		{Platform{OS: "linux", Architecture: "arm64"}, Platform{OS: "linux", Architecture: "arm64", Variant: "v8"}, true},
+		{Platform{OS: "linux", Architecture: "arm64", Variant: "v8"}, Platform{OS: "linux", Architecture: "arm64"}, true},
+		{arm(""), arm("v7"), true},
+		{arm("v7"), arm("v6"), true},
+		{arm("v6"), arm("v7"), false},
+		{Platform{OS: "linux", Architecture: "amd64"}, Platform{OS: "linux", Architecture: "arm64"}, false},
+		{Platform{OS: "linux", Architecture: "amd64"}, Platform{OS: "windows", Architecture: "amd64"}, false},
+	} {
+		if got := tc.want.rank(tc.have) > 0; got != tc.ok {
+			t.Errorf("%s on %s: %v, want %v", tc.have, tc.want, got, tc.ok)
+		}
+	}
+	if arm("v7").rank(arm("v7")) <= arm("v7").rank(arm("v6")) {
+		t.Error("v6 ranks with v7 on a v7 machine")
+	}
+}
+
+// An arm machine without a variant gets v7 even when v6 comes first.
+func TestPullPicksBestArmVariant(t *testing.T) {
+	f := newFixture(t)
+	v6 := f.reg.AddImage("library/arm", "linux", "arm", map[string]string{"v": "6"})
+	v7 := f.reg.AddImage("library/arm", "linux", "arm", map[string]string{"v": "7"})
+	f.reg.AddIndex("library/arm", "1", []ocitest.Image{v6, v7}, []string{"linux/arm/v6", "linux/arm/v7"})
+	ref, _ := ParseReference("arm:1")
+	d, err := f.client.Pull(context.Background(), ref, Platform{OS: "linux", Architecture: "arm"}, f.layout)
+	if err != nil || d.Digest != v7.Digest {
+		t.Fatalf("got %+v %v, want v7 %s", d, err, v7.Digest)
+	}
+}
+
+// A tag on a single manifest is checked against its config's platform.
+func TestPullRefusesSingleImageOfAnotherPlatform(t *testing.T) {
+	f := newFixture(t)
+	f.reg.AddManifest("library/one", "1", MediaTypeOCIManifest, f.amd.Manifest)
+	ref, _ := ParseReference("one:1")
+	if _, err := f.client.Pull(context.Background(), ref, Platform{OS: "linux", Architecture: "arm64"}, f.layout); err == nil || !strings.Contains(err.Error(), "is a linux/amd64 image, not linux/arm64") {
+		t.Fatalf("got %v", err)
+	}
+	if d, err := f.client.Pull(context.Background(), ref, Platform{OS: "linux", Architecture: "amd64"}, f.layout); err != nil || d.Digest != f.amd.Digest {
+		t.Fatalf("amd64: %+v %v", d, err)
+	}
+}
+
+func TestPullRefusesOversizeManifest(t *testing.T) {
+	f := newFixture(t)
+	big := append([]byte(`{"schemaVersion":2,"config":{},"x":"`), bytes.Repeat([]byte("a"), maxManifest)...)
+	big = append(big, `"}`...)
+	f.reg.AddManifest("library/big", "1", MediaTypeOCIManifest, big)
+	ref, _ := ParseReference("big:1")
+	if _, err := f.client.Pull(context.Background(), ref, Platform{OS: "linux", Architecture: "amd64"}, f.layout); err == nil || !strings.Contains(err.Error(), "over 8 MiB") {
+		t.Fatalf("got %v", err)
 	}
 }
