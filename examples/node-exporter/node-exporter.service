@@ -1,0 +1,11 @@
+[Unit]
+Description=Prometheus node_exporter
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/node_exporter --web.listen-address=###ZGAP_VAR_LISTEN###
+DynamicUser=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

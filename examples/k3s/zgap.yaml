@@ -1,0 +1,35 @@
+# Images straight into k3s's containerd and a manifest k3s applies by
+# itself, so the cluster never pulls:
+#
+#   zgap create examples/k3s --arch arm64
+#   zgap deploy zgap-whoami-arm64-1.0.0.tar.gz --sudo --images k3s \
+#     --target ops@server --set REPLICAS=2
+#   zgap deploy zgap-whoami-arm64-1.0.0.tar.gz --sudo --images k3s \
+#     --target ops@agent1 --target ops@agent2 --components images
+#
+# For any other cluster, push to its registry instead and point the
+# manifest there: --images https://registry.internal:5000 gives the
+# manifest ###ZGAP_REGISTRY###.
+kind: ZgapPackage
+metadata:
+  name: whoami
+  version: 1.0.0
+variables:
+  - name: REPLICAS
+    default: "1"
+  - name: NAMESPACE
+    default: default
+components:
+  - name: images
+    required: true
+    description: the images, on every node
+    images:
+      - traefik/whoami:v1.10
+  - name: manifest
+    default: true
+    description: the Deployment and Service, on a server node
+    files:
+      - source: whoami.yaml
+        target: /var/lib/rancher/k3s/server/manifests/whoami.yaml
+        template: true
+        mode: "0600"

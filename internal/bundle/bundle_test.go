@@ -1,0 +1,483 @@
+//go:build unix
+
+package bundle
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pkar/zgap/internal/oci"
+	"github.com/pkar/zgap/internal/oci/ocitest"
+	"github.com/pkar/zgap/internal/spec"
+	"github.com/pkar/zgap/internal/target"
+)
+
+const testSpec = `kind: ZgapPackage
+metadata:
+  name: demo
+  version: 1.2.3
+variables:
+  - name: PREFIX
+    required: true
+  - name: GREETING
+    default: hello
+components:
+  - name: app
+    required: true
+    files:
+      - source: app.conf
+        target: "###ZGAP_VAR_PREFIX###/etc/app.conf"
+        template: true
+        mode: "0600"
+      - source: https://files.test/releases/app-1.2.3.tar.gz
+        sha256: SHA
+        extract: app-1.2.3/bin/app
+        target: "###ZGAP_VAR_PREFIX###/bin/app"
+      - source: https://files.test/releases/web-###ZGAP_ARCH###.zip
+        extract: site
+        target: "###ZGAP_VAR_PREFIX###/www"
+      - source: assets
+        target: "###ZGAP_VAR_PREFIX###/assets"
+    images:
+      - registry.test/team/app:1.2.3
+    actions:
+      before:
+        - cmd: mkdir -p "$ZGAP_VAR_PREFIX" && echo before >> "$ZGAP_VAR_PREFIX/log"
+      after:
+        - cmd: echo world
+          setVariable: WHO
+        - cmd: echo "$ZGAP_VAR_GREETING $ZGAP_VAR_WHO from $ZGAP_COMPONENT" > "$ZGAP_VAR_PREFIX/greeting"
+  - name: extra
+    files:
+      - source: app.conf
+        target: "###ZGAP_VAR_PREFIX###/extra.conf"
+  - name: broken
+    actions:
+      after:
+        - cmd: exit 3
+      onFailure:
+        - cmd: echo cleaned > "$ZGAP_VAR_PREFIX/failed"
+`
+
+type env struct {
+	dir    string
+	tr     ocitest.Transport
+	reg    *ocitest.Registry
+	tarSum string
+}
+
+func tgz(t *testing.T, files map[string]string, modes map[string]int64) []byte {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(zw)
+	for name, body := range files {
+		mode := modes[name]
+		if mode == 0 {
+			mode = 0o644
+		}
+		tw.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: int64(len(body)), Typeflag: tar.TypeReg})
+		tw.Write([]byte(body))
+	}
+	tw.Close()
+	zw.Close()
+	return buf.Bytes()
+}
+
+func zipOf(t *testing.T, files map[string]string) []byte {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range files {
+		w, _ := zw.Create(name)
+		w.Write([]byte(body))
+	}
+	zw.Close()
+	return buf.Bytes()
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	e := &env{dir: t.TempDir(), reg: ocitest.NewRegistry()}
+	release := tgz(t, map[string]string{"app-1.2.3/bin/app": "#!/bin/sh\necho app\n", "app-1.2.3/README": "readme"}, map[string]int64{"app-1.2.3/bin/app": 0o755})
+	e.tarSum = strings.TrimPrefix(oci.Digest(release), "sha256:")
+	site := zipOf(t, map[string]string{"site/index.html": "<h1>hi</h1>", "site/css/a.css": "body{}", "other.txt": "no"})
+	files := http.NewServeMux()
+	files.HandleFunc("/releases/app-1.2.3.tar.gz", func(w http.ResponseWriter, r *http.Request) { w.Write(release) })
+	files.HandleFunc("/releases/web-arm64.zip", func(w http.ResponseWriter, r *http.Request) { w.Write(site) })
+	img := e.reg.AddImage("team/app", "linux", "arm64", map[string]string{"app": "x"})
+	e.reg.AddIndex("team/app", "1.2.3", []ocitest.Image{img}, []string{"linux/arm64"})
+	e.tr = ocitest.Transport{"files.test": files, "registry.test": e.reg}
+
+	os.WriteFile(filepath.Join(e.dir, "zgap.yaml"), []byte(strings.Replace(testSpec, "SHA", e.tarSum, 1)), 0o644)
+	os.WriteFile(filepath.Join(e.dir, "app.conf"), []byte("greeting=###ZGAP_VAR_GREETING###\nprefix=###ZGAP_VAR_PREFIX###\n"), 0o644)
+	os.MkdirAll(filepath.Join(e.dir, "assets", "img"), 0o755)
+	os.WriteFile(filepath.Join(e.dir, "assets", "img", "logo.svg"), []byte("<svg/>"), 0o644)
+	os.WriteFile(filepath.Join(e.dir, "assets", "run.sh"), []byte("#!/bin/sh\n"), 0o755)
+	return e
+}
+
+func (e *env) create(t *testing.T) *Created {
+	t.Helper()
+	c, err := Create(context.Background(), CreateOptions{
+		Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), Arch: "arm64",
+		HTTP: e.tr.Client(), Images: &oci.Client{HTTP: e.tr.Client()},
+		Version: "test", Now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestCreateAndDeployLocal(t *testing.T) {
+	e := newEnv(t)
+	c := e.create(t)
+	if filepath.Base(c.Path) != "zgap-demo-arm64-1.2.3.tar.gz" || len(c.SHA256) != 64 {
+		t.Fatalf("created %+v", c)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(e.dir, "out")); len(entries) != 1 {
+		t.Fatalf("out has %d entries, want just the package", len(entries))
+	}
+
+	p, err := ReadSpec(c.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Build == nil || p.Build.Timestamp != "2026-01-02T03:04:05Z" || p.Metadata.Architecture != "arm64" {
+		t.Fatalf("build info: %+v %+v", p.Build, p.Metadata)
+	}
+	f := p.Components[0].Files
+	if f[1].Path != "components/app/files/1/app" || f[2].Path != "components/app/files/2/dir" || !f[2].Dir || !f[3].Dir {
+		t.Fatalf("file paths: %+v", f)
+	}
+
+	o, err := Open(c.Path, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+
+	prefix := filepath.Join(t.TempDir(), "root")
+	var log, stdout bytes.Buffer
+	err = Deploy(context.Background(), o, target.Local{}, DeployOptions{
+		Set:    map[string]string{"PREFIX": prefix},
+		Images: ImageDest{Load: `cat > "$ZGAP_VAR_PREFIX/images.tar"`},
+		Log:    &log, Stdout: &stdout, Stderr: &stdout,
+	})
+	if err != nil {
+		t.Fatalf("%v\n%s%s", err, log.String(), stdout.String())
+	}
+	read := func(rel string) string {
+		b, err := os.ReadFile(filepath.Join(prefix, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if got := read("etc/app.conf"); got != "greeting=hello\nprefix="+prefix+"\n" {
+		t.Errorf("template: %q", got)
+	}
+	if st, _ := os.Stat(filepath.Join(prefix, "etc/app.conf")); st.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", st.Mode())
+	}
+	if st, _ := os.Stat(filepath.Join(prefix, "bin/app")); st.Mode().Perm() != 0o755 {
+		t.Errorf("extracted binary lost its execute bit: %v", st.Mode())
+	}
+	if read("www/index.html") != "<h1>hi</h1>" || read("www/css/a.css") != "body{}" {
+		t.Error("zip directory not deployed")
+	}
+	if _, err := os.Stat(filepath.Join(prefix, "www/other.txt")); err == nil {
+		t.Error("deployed a file outside the extracted directory")
+	}
+	if read("assets/img/logo.svg") != "<svg/>" {
+		t.Error("local directory not deployed")
+	}
+	if st, _ := os.Stat(filepath.Join(prefix, "assets/run.sh")); st.Mode().Perm()&0o100 == 0 {
+		t.Error("directory file lost its execute bit")
+	}
+	if read("log") != "before\n" || read("greeting") != "hello world from app\n" {
+		t.Errorf("actions: log %q greeting %q", read("log"), read("greeting"))
+	}
+	if _, err := os.Stat(filepath.Join(prefix, "extra.conf")); err == nil {
+		t.Error("deployed a component that isn't default")
+	}
+	if !strings.Contains(read("images.tar"), "manifest.json") {
+		t.Error("image archive not loaded")
+	}
+}
+
+func TestDeployPushesToRegistry(t *testing.T) {
+	e := newEnv(t)
+	o, err := Open(e.create(t).Path, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	mirror := ocitest.NewRegistry()
+	dest, err := ParseImageDest("http://mirror.test:5000/airgap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := t.TempDir()
+	err = Deploy(context.Background(), o, target.Local{}, DeployOptions{
+		Set:      map[string]string{"PREFIX": prefix},
+		Images:   dest,
+		Registry: &oci.Client{HTTP: ocitest.Transport{"mirror.test:5000": mirror}.Client(), PlainHTTP: map[string]bool{"mirror.test:5000": true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := mirror.Manifest("airgap/team/app", "1.2.3"); !ok {
+		t.Fatal("image not pushed under the prefix")
+	}
+}
+
+func TestDeploySelectionAndFailures(t *testing.T) {
+	e := newEnv(t)
+	o, err := Open(e.create(t).Path, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	prefix := t.TempDir()
+	opts := DeployOptions{Set: map[string]string{"PREFIX": prefix}, Images: ImageDest{Load: "cat > /dev/null"}}
+
+	if err := Deploy(context.Background(), o, target.Local{}, DeployOptions{Set: opts.Set}); err == nil || !strings.Contains(err.Error(), "pass --images") {
+		t.Fatalf("images without --images: %v", err)
+	}
+	if err := Deploy(context.Background(), o, target.Local{}, DeployOptions{Images: opts.Images}); err == nil || !strings.Contains(err.Error(), "PREFIX is required") {
+		t.Fatalf("missing variable: %v", err)
+	}
+	bad := opts
+	bad.Components = []string{"nope"}
+	if err := Deploy(context.Background(), o, target.Local{}, bad); err == nil || !strings.Contains(err.Error(), `no component "nope"`) {
+		t.Fatalf("unknown component: %v", err)
+	}
+
+	extra := opts
+	extra.Components = []string{"extra"}
+	if err := Deploy(context.Background(), o, target.Local{}, extra); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(prefix, "extra.conf")); err != nil {
+		t.Fatal("named component not deployed")
+	}
+
+	broken := opts
+	broken.Components = []string{"broken"}
+	err = Deploy(context.Background(), o, target.Local{}, broken)
+	if err == nil || !strings.Contains(err.Error(), "component broken") {
+		t.Fatalf("failing action: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(prefix, "failed")); string(b) != "cleaned\n" {
+		t.Fatal("onFailure didn't run")
+	}
+}
+
+func TestDryRunTouchesNothing(t *testing.T) {
+	e := newEnv(t)
+	o, err := Open(e.create(t).Path, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	prefix := filepath.Join(t.TempDir(), "never")
+	var log bytes.Buffer
+	err = Deploy(context.Background(), o, nil, DeployOptions{DryRun: true, Set: map[string]string{"PREFIX": prefix}, Images: ImageDest{Load: "docker load"}, Log: &log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"file " + prefix + "/etc/app.conf (600)", "dir " + prefix + "/www/", "load 1 images with docker load", "run echo world"} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("dry run log lacks %q:\n%s", want, log.String())
+		}
+	}
+	if _, err := os.Stat(prefix); err == nil {
+		t.Fatal("dry run wrote to the target")
+	}
+}
+
+// rewrite copies a package, passing each entry's content through edit.
+func rewrite(t *testing.T, src, dst string, edit func(name string, b []byte) []byte) {
+	f, _ := os.Open(src)
+	defer f.Close()
+	zr, _ := gzip.NewReader(f)
+	tr := tar.NewReader(zr)
+	out, _ := os.Create(dst)
+	defer out.Close()
+	zw := gzip.NewWriter(out)
+	tw := tar.NewWriter(zw)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		b, _ := io.ReadAll(tr)
+		b = edit(h.Name, b)
+		if b == nil {
+			continue
+		}
+		h.Size = int64(len(b))
+		tw.WriteHeader(h)
+		tw.Write(b)
+	}
+	tw.Close()
+	zw.Close()
+}
+
+func TestOpenRejectsTampering(t *testing.T) {
+	e := newEnv(t)
+	c := e.create(t)
+	if _, err := Verify(c.Path); err != nil {
+		t.Fatalf("verify a good package: %v", err)
+	}
+	dir := t.TempDir()
+	for name, edit := range map[string]func(string, []byte) []byte{
+		"changed file": func(n string, b []byte) []byte {
+			if strings.HasSuffix(n, "/app") {
+				return []byte("#!/bin/sh\nrm -rf /\n")
+			}
+			return b
+		},
+		"changed spec": func(n string, b []byte) []byte {
+			if n == spec.FileName {
+				return bytes.Replace(b, []byte("hello"), []byte("howdy"), 1)
+			}
+			return b
+		},
+		"missing file": func(n string, b []byte) []byte {
+			if strings.HasSuffix(n, "logo.svg") {
+				return nil
+			}
+			return b
+		},
+		"unchanged": func(n string, b []byte) []byte { return b },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := filepath.Join(dir, name+".tar.gz")
+			rewrite(t, c.Path, bad, edit)
+			_, verr := Verify(bad)
+			o, oerr := Open(bad, t.TempDir())
+			if name == "unchanged" {
+				if verr != nil || oerr != nil {
+					t.Fatalf("unchanged copy rejected: %v %v", verr, oerr)
+				}
+				o.Close()
+				return
+			}
+			if verr == nil || oerr == nil {
+				t.Fatal("accepted a tampered package")
+			}
+		})
+	}
+}
+
+func TestOpenRejectsInjectedEntries(t *testing.T) {
+	e := newEnv(t)
+	c := e.create(t)
+	for _, tc := range []struct {
+		hdr  tar.Header
+		want string
+	}{
+		{tar.Header{Name: "../escape", Typeflag: tar.TypeReg, Size: 1, Mode: 0o644}, "unsafe path"},
+		{tar.Header{Name: "components/app/files/0/./x", Typeflag: tar.TypeReg, Size: 1, Mode: 0o644}, "unsafe path"},
+		{tar.Header{Name: "components/app/files/9/new", Typeflag: tar.TypeReg, Size: 1, Mode: 0o644}, "not in checksums.txt"},
+		{tar.Header{Name: "components/app/link", Typeflag: tar.TypeSymlink, Linkname: "/etc"}, "unsupported entry type"},
+	} {
+		bad := filepath.Join(t.TempDir(), "evil.tar.gz")
+		f, _ := os.Open(c.Path)
+		zr, _ := gzip.NewReader(f)
+		tr := tar.NewReader(zr)
+		out, _ := os.Create(bad)
+		zw := gzip.NewWriter(out)
+		tw := tar.NewWriter(zw)
+		for i := 0; i < 2; i++ {
+			h, _ := tr.Next()
+			b, _ := io.ReadAll(tr)
+			tw.WriteHeader(h)
+			tw.Write(b)
+		}
+		tw.WriteHeader(&tc.hdr)
+		if tc.hdr.Size > 0 {
+			tw.Write([]byte("x"))
+		}
+		tw.Close()
+		zw.Close()
+		out.Close()
+		f.Close()
+		if _, err := Open(bad, t.TempDir()); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", tc.hdr.Name, err, tc.want)
+		}
+	}
+}
+
+func TestCreateChecksSHA256(t *testing.T) {
+	e := newEnv(t)
+	y, _ := os.ReadFile(filepath.Join(e.dir, "zgap.yaml"))
+	os.WriteFile(filepath.Join(e.dir, "zgap.yaml"), bytes.Replace(y, []byte(e.tarSum), []byte(strings.Repeat("0", 64)), 1), 0o644)
+	_, err := Create(context.Background(), CreateOptions{Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), Arch: "arm64", HTTP: e.tr.Client()})
+	if err == nil || !strings.Contains(err.Error(), "want 0000") {
+		t.Fatalf("got %v", err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(e.dir, "out")); len(entries) != 0 {
+		t.Fatal("failed create left files behind")
+	}
+}
+
+func TestParseImageDest(t *testing.T) {
+	for in, want := range map[string]ImageDest{
+		"docker": {Load: "docker load"},
+		"k3s":    {Load: "k3s ctr -n k8s.io images import -"},
+		"cmd:skopeo copy oci-archive:/dev/stdin x": {Load: "skopeo copy oci-archive:/dev/stdin x"},
+		"https://reg.internal:5000":                {Registry: "reg.internal:5000"},
+		"http://10.0.0.2:5000/a/b/":                {Registry: "10.0.0.2:5000", Prefix: "a/b", PlainHTTP: true},
+	} {
+		got, err := ParseImageDest(in)
+		if err != nil || got != want {
+			t.Errorf("%s: got %+v %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"dockr", "cmd:", "https://", "https://u:p@reg"} {
+		if _, err := ParseImageDest(bad); err == nil {
+			t.Errorf("%q parsed", bad)
+		}
+	}
+}
+
+func TestArchiveFromPackageLoads(t *testing.T) {
+	e := newEnv(t)
+	o, err := Open(e.create(t).Path, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	var buf bytes.Buffer
+	if err := oci.WriteArchive(&buf, o.Layout(), []string{"registry.test/team/app:1.2.3"}); err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(&buf)
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			t.Fatal("no manifest.json")
+		}
+		if h.Name == "manifest.json" {
+			var m []struct{ RepoTags []string }
+			json.NewDecoder(tr).Decode(&m)
+			if m[0].RepoTags[0] != "registry.test/team/app:1.2.3" {
+				t.Fatalf("RepoTags %v", m[0].RepoTags)
+			}
+			return
+		}
+	}
+}

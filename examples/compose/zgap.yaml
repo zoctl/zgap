@@ -1,0 +1,35 @@
+# A Docker Compose app: images loaded into Docker, the compose file
+# written, and the stack started:
+#
+#   zgap create examples/compose --arch amd64
+#   zgap deploy zgap-notes-amd64-1.0.0.tar.gz --images docker --target ops@box \
+#     --set DB_PASSWORD=...
+kind: ZgapPackage
+metadata:
+  name: notes
+  version: 1.0.0
+variables:
+  - name: DIR
+    default: /opt/notes
+  - name: PORT
+    default: "8080"
+  - name: DB_PASSWORD
+    required: true
+components:
+  - name: notes
+    required: true
+    images:
+      - postgres:17-alpine
+      - nginx:1.27-alpine
+    files:
+      - source: compose.yaml
+        target: "###ZGAP_VAR_DIR###/compose.yaml"
+        template: true
+        mode: "0600"
+      - source: site
+        target: "###ZGAP_VAR_DIR###/site"
+    actions:
+      after:
+        - description: start the stack
+          dir: "###ZGAP_VAR_DIR###"
+          cmd: docker compose up -d --remove-orphans
