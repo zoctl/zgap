@@ -7,9 +7,9 @@ only into Kubernetes: this machine, SSH hosts, Docker, Podman, containerd,
 k3s, or any OCI registry (and so any cluster that pulls from one).
 
 ```
-zgap create examples/node-exporter --arch arm64
-zgap verify zgap-node-exporter-arm64-1.8.2.tar.gz
-zgap deploy zgap-node-exporter-arm64-1.8.2.tar.gz --sudo --target ops@host1 --target ops@host2
+zgap create examples/node-exporter --os linux --arch arm64
+zgap verify zgap-node-exporter-linux-arm64-1.8.2.tar.gz
+zgap deploy zgap-node-exporter-linux-arm64-1.8.2.tar.gz --sudo --target ops@host1 --target ops@host2
 ```
 
 ## Install
@@ -27,6 +27,7 @@ kind: ZgapPackage
 metadata:
   name: notes               # lowercase, digits, dashes
   version: 1.0.0
+  os: linux                 # optional; --os, else this machine's
   architecture: amd64       # optional; --arch, else this machine's
 variables:
   - name: DIR
@@ -47,6 +48,11 @@ components:
         sha256: 0123...                    # checked at create time
         extract: tool/bin/tool             # a file or directory in a tar, tar.gz or zip
         target: /usr/local/bin/tool
+      - source: https://example.com/cli_###ZGAP_OS###_###ZGAP_ARCH###.zip
+        sha256s:                           # one pin per os/arch; others fail create
+          linux/amd64: 4567...
+          darwin/arm64: 89ab...
+        target: /opt/cli.zip
     actions:
       before: [{cmd: "systemctl stop notes || true"}]
       after:
@@ -71,7 +77,7 @@ on the target and see these, which templates and targets get as
 | --- | --- |
 | `ZGAP_VAR_<NAME>` | each variable, and each `setVariable` |
 | `ZGAP_PACKAGE_NAME`, `ZGAP_PACKAGE_VERSION` | from metadata |
-| `ZGAP_ARCH` | the package architecture |
+| `ZGAP_OS`, `ZGAP_ARCH` | the package OS and architecture |
 | `ZGAP_COMPONENT` | the component being deployed |
 | `ZGAP_REGISTRY` | `host:port/prefix` when `--images` is a registry |
 
@@ -81,10 +87,12 @@ Docker Compose app (`compose`), and images plus a manifest for k3s
 
 ## Commands
 
-`zgap create [dir]` reads `dir/zgap.yaml`, downloads each file source
-(checking `sha256` when given and printing it when not), extracts what
-`extract` names, pulls each image for `linux/<arch>` and writes
-`zgap-<name>-<arch>-<version>.tar.gz`. Registry logins come from
+`zgap create [dir]` reads `dir/zgap.yaml`, fills `###ZGAP_OS###` and
+`###ZGAP_ARCH###` in file sources and `extract` from `--os` and `--arch`,
+downloads each file source (checking `sha256`, or the `sha256s` entry
+for that platform, and printing the sum when there's no pin), extracts
+what `extract` names, pulls each image for `linux/<arch>` and writes
+`zgap-<name>-<os>-<arch>-<version>.tar.gz`. Registry logins come from
 `~/.docker/config.json`, credential helpers included. `--plain-http host`
 pulls from a registry over http, `--insecure` skips TLS checks.
 

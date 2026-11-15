@@ -2,9 +2,9 @@
 # itself, so the cluster never pulls:
 #
 #   zgap create examples/k3s --arch arm64
-#   zgap deploy zgap-whoami-arm64-1.0.0.tar.gz --sudo --images k3s \
+#   zgap deploy zgap-whoami-linux-arm64-1.0.0.tar.gz --sudo --images k3s \
 #     --target ops@server --set REPLICAS=2
-#   zgap deploy zgap-whoami-arm64-1.0.0.tar.gz --sudo --images k3s \
+#   zgap deploy zgap-whoami-linux-arm64-1.0.0.tar.gz --sudo --images k3s \
 #     --target ops@agent1 --target ops@agent2 --components images
 #
 # For any other cluster, push to its registry instead and point the
@@ -14,6 +14,7 @@ kind: ZgapPackage
 metadata:
   name: whoami
   version: 1.0.0
+  os: linux
 variables:
   - name: REPLICAS
     default: "1"

@@ -190,6 +190,7 @@ func (d *deployer) env(component string) map[string]string {
 	m := map[string]string{
 		"ZGAP_PACKAGE_NAME":    d.o.Spec.Metadata.Name,
 		"ZGAP_PACKAGE_VERSION": d.o.Spec.Metadata.Version,
+		"ZGAP_OS":              d.o.Spec.Metadata.OS,
 		"ZGAP_ARCH":            d.o.Spec.Metadata.Architecture,
 		"ZGAP_COMPONENT":       component,
 	}

@@ -36,6 +36,7 @@ type Metadata struct {
 	Name         string `yaml:"name"`
 	Version      string `yaml:"version,omitempty"`
 	Description  string `yaml:"description,omitempty"`
+	OS           string `yaml:"os,omitempty"`
 	Architecture string `yaml:"architecture,omitempty"`
 }
 
@@ -43,6 +44,7 @@ type Metadata struct {
 type Build struct {
 	Timestamp    string `yaml:"timestamp"`
 	Version      string `yaml:"version"`
+	OS           string `yaml:"os"`
 	Architecture string `yaml:"architecture"`
 }
 
@@ -68,15 +70,20 @@ type Component struct {
 }
 
 // File is fetched at create time from Source (a URL, a local file or a local
-// directory) and written to Target at deploy time. ###ZGAP_ARCH### in Source
-// and Extract becomes the package architecture at create time.
+// directory) and written to Target at deploy time. ###ZGAP_OS### and
+// ###ZGAP_ARCH### in Source, SHA256 and Extract become the package's OS and
+// architecture at create time.
 type File struct {
-	Source   string `yaml:"source"`
-	SHA256   string `yaml:"sha256,omitempty"`
-	Extract  string `yaml:"extract,omitempty"`
-	Target   string `yaml:"target"`
-	Mode     string `yaml:"mode,omitempty"`
-	Template bool   `yaml:"template,omitempty"`
+	Source string `yaml:"source"`
+	SHA256 string `yaml:"sha256,omitempty"`
+	// SHA256s pins one sum per os/arch for a source that names
+	// ###ZGAP_OS### or ###ZGAP_ARCH###. Packaging for a platform missing
+	// from it is an error.
+	SHA256s  map[string]string `yaml:"sha256s,omitempty"`
+	Extract  string            `yaml:"extract,omitempty"`
+	Target   string            `yaml:"target"`
+	Mode     string            `yaml:"mode,omitempty"`
+	Template bool              `yaml:"template,omitempty"`
 
 	// Set by zgap create.
 	Path string `yaml:"path,omitempty"`
@@ -99,8 +106,11 @@ type Action struct {
 }
 
 var (
-	nameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
-	varRE  = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+	nameRE     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+	varRE      = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+	platformRE = regexp.MustCompile(`^[a-z0-9]+/[a-z0-9]+$`)
+	// PlatformPart is what an OS or an architecture may look like.
+	PlatformPart = regexp.MustCompile(`^[a-z0-9]+$`)
 )
 
 // Load reads and validates a zgap.yaml.
@@ -154,6 +164,11 @@ func (p *Package) Validate() error {
 	}
 	if strings.ContainsAny(p.Metadata.Version, "/\\ ") {
 		return fmt.Errorf("metadata.version %q: no slashes or spaces", p.Metadata.Version)
+	}
+	for field, v := range map[string]string{"os": p.Metadata.OS, "architecture": p.Metadata.Architecture} {
+		if v != "" && !PlatformPart.MatchString(v) {
+			return fmt.Errorf("metadata.%s %q: use lowercase letters and digits", field, v)
+		}
 	}
 	seen := map[string]bool{}
 	for _, v := range p.Variables {
@@ -218,6 +233,17 @@ func (f File) validate() error {
 	}
 	if f.SHA256 != "" && !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(f.SHA256) {
 		return fmt.Errorf("sha256 %q is not 64 lowercase hex digits", f.SHA256)
+	}
+	for k := range f.SHA256s {
+		if !platformRE.MatchString(k) {
+			return fmt.Errorf("sha256s key %q: want os/arch, such as linux/arm64", k)
+		}
+		if !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(f.SHA256s[k]) {
+			return fmt.Errorf("sha256s %s: %q is not 64 lowercase hex digits", k, f.SHA256s[k])
+		}
+	}
+	if f.SHA256 != "" && len(f.SHA256s) > 0 {
+		return fmt.Errorf("use sha256 or sha256s, not both")
 	}
 	if f.Extract != "" && (path.IsAbs(f.Extract) || path.Clean(f.Extract) == ".." || strings.HasPrefix(path.Clean(f.Extract), "../")) {
 		return fmt.Errorf("extract %q must be a relative path inside the archive", f.Extract)

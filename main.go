@@ -134,7 +134,8 @@ func httpClient(insecure bool) *http.Client {
 func create(ctx context.Context, args []string, stderr io.Writer) error {
 	fs := newFlags("create", "[dir]", stderr)
 	out := fs.String("o", ".", "directory to write the package to")
-	arch := fs.String("arch", "", "architecture to package for, pulling linux/<arch> images (default metadata.architecture, else this machine's)")
+	goos := fs.String("os", "", "OS to package files for, filling ###ZGAP_OS### (default metadata.os, else this machine's)")
+	arch := fs.String("arch", "", "architecture to package for, filling ###ZGAP_ARCH### and pulling linux/<arch> images (default metadata.architecture, else this machine's)")
 	plain := fs.String("plain-http", "", "comma-separated registries to pull from over http")
 	insecure := fs.Bool("insecure", false, "skip TLS verification for downloads and registries")
 	pos, err := parse(fs, args, 0, 1)
@@ -153,7 +154,7 @@ func create(ctx context.Context, args []string, stderr io.Writer) error {
 		}
 	}
 	c, err := bundle.Create(ctx, bundle.CreateOptions{
-		Dir: dir, OutDir: *out, Arch: *arch, HTTP: hc, Images: images,
+		Dir: dir, OutDir: *out, OS: *goos, Arch: *arch, HTTP: hc, Images: images,
 		Log: stderr, Version: version,
 	})
 	if err != nil {
@@ -191,7 +192,7 @@ func verify(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "%s: ok, %s %s for %s\n", pos[0], p.Metadata.Name, p.Metadata.Version, p.Metadata.Architecture)
+	fmt.Fprintf(stdout, "%s: ok, %s %s for %s/%s\n", pos[0], p.Metadata.Name, p.Metadata.Version, p.Metadata.OS, p.Metadata.Architecture)
 	return nil
 }
 

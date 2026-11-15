@@ -40,8 +40,10 @@ components:
         target: "###ZGAP_VAR_PREFIX###/etc/app.conf"
         template: true
         mode: "0600"
-      - source: https://files.test/releases/app-1.2.3.tar.gz
-        sha256: SHA
+      - source: https://files.test/releases/app-1.2.3-###ZGAP_OS###.tar.gz
+        sha256s:
+          linux/arm64: SHA
+          darwin/arm64: 0000000000000000000000000000000000000000000000000000000000000000
         extract: app-1.2.3/bin/app
         target: "###ZGAP_VAR_PREFIX###/bin/app"
       - source: https://files.test/releases/web-###ZGAP_ARCH###.zip
@@ -57,7 +59,7 @@ components:
       after:
         - cmd: echo world
           setVariable: WHO
-        - cmd: echo "$ZGAP_VAR_GREETING $ZGAP_VAR_WHO from $ZGAP_COMPONENT" > "$ZGAP_VAR_PREFIX/greeting"
+        - cmd: echo "$ZGAP_VAR_GREETING $ZGAP_VAR_WHO from $ZGAP_COMPONENT on $ZGAP_OS/$ZGAP_ARCH" > "$ZGAP_VAR_PREFIX/greeting"
   - name: extra
     files:
       - source: app.conf
@@ -112,7 +114,7 @@ func newEnv(t *testing.T) *env {
 	e.tarSum = strings.TrimPrefix(oci.Digest(release), "sha256:")
 	site := zipOf(t, map[string]string{"site/index.html": "<h1>hi</h1>", "site/css/a.css": "body{}", "other.txt": "no"})
 	files := http.NewServeMux()
-	files.HandleFunc("/releases/app-1.2.3.tar.gz", func(w http.ResponseWriter, r *http.Request) { w.Write(release) })
+	files.HandleFunc("/releases/app-1.2.3-linux.tar.gz", func(w http.ResponseWriter, r *http.Request) { w.Write(release) })
 	files.HandleFunc("/releases/web-arm64.zip", func(w http.ResponseWriter, r *http.Request) { w.Write(site) })
 	img := e.reg.AddImage("team/app", "linux", "arm64", map[string]string{"app": "x"})
 	e.reg.AddIndex("team/app", "1.2.3", []ocitest.Image{img}, []string{"linux/arm64"})
@@ -129,7 +131,7 @@ func newEnv(t *testing.T) *env {
 func (e *env) create(t *testing.T) *Created {
 	t.Helper()
 	c, err := Create(context.Background(), CreateOptions{
-		Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), Arch: "arm64",
+		Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), OS: "linux", Arch: "arm64",
 		HTTP: e.tr.Client(), Images: &oci.Client{HTTP: e.tr.Client()},
 		Version: "test", Now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
 	})
@@ -142,7 +144,7 @@ func (e *env) create(t *testing.T) *Created {
 func TestCreateAndDeployLocal(t *testing.T) {
 	e := newEnv(t)
 	c := e.create(t)
-	if filepath.Base(c.Path) != "zgap-demo-arm64-1.2.3.tar.gz" || len(c.SHA256) != 64 {
+	if filepath.Base(c.Path) != "zgap-demo-linux-arm64-1.2.3.tar.gz" || len(c.SHA256) != 64 {
 		t.Fatalf("created %+v", c)
 	}
 	if entries, _ := os.ReadDir(filepath.Join(e.dir, "out")); len(entries) != 1 {
@@ -205,7 +207,7 @@ func TestCreateAndDeployLocal(t *testing.T) {
 	if st, _ := os.Stat(filepath.Join(prefix, "assets/run.sh")); st.Mode().Perm()&0o100 == 0 {
 		t.Error("directory file lost its execute bit")
 	}
-	if read("log") != "before\n" || read("greeting") != "hello world from app\n" {
+	if read("log") != "before\n" || read("greeting") != "hello world from app on linux/arm64\n" {
 		t.Errorf("actions: log %q greeting %q", read("log"), read("greeting"))
 	}
 	if _, err := os.Stat(filepath.Join(prefix, "extra.conf")); err == nil {
@@ -425,9 +427,13 @@ func TestCreateChecksSHA256(t *testing.T) {
 	e := newEnv(t)
 	y, _ := os.ReadFile(filepath.Join(e.dir, "zgap.yaml"))
 	os.WriteFile(filepath.Join(e.dir, "zgap.yaml"), bytes.Replace(y, []byte(e.tarSum), []byte(strings.Repeat("0", 64)), 1), 0o644)
-	_, err := Create(context.Background(), CreateOptions{Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), Arch: "arm64", HTTP: e.tr.Client()})
+	_, err := Create(context.Background(), CreateOptions{Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), OS: "linux", Arch: "arm64", HTTP: e.tr.Client()})
 	if err == nil || !strings.Contains(err.Error(), "want 0000") {
 		t.Fatalf("got %v", err)
+	}
+	_, err = Create(context.Background(), CreateOptions{Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), OS: "linux", Arch: "riscv64", HTTP: e.tr.Client()})
+	if err == nil || !strings.Contains(err.Error(), "sha256s has no linux/riscv64") {
+		t.Fatalf("unpinned platform: %v", err)
 	}
 	if entries, _ := os.ReadDir(filepath.Join(e.dir, "out")); len(entries) != 0 {
 		t.Fatal("failed create left files behind")

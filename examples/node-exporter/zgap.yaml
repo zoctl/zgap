@@ -1,12 +1,13 @@
 # A release binary plus a systemd unit, for any Linux host over SSH:
 #
 #   zgap create examples/node-exporter --arch arm64
-#   zgap deploy zgap-node-exporter-arm64-1.8.2.tar.gz --sudo \
+#   zgap deploy zgap-node-exporter-linux-arm64-1.8.2.tar.gz --sudo \
 #     --target ops@host1 --target ops@host2
 kind: ZgapPackage
 metadata:
   name: node-exporter
   version: 1.8.2
+  os: linux
   description: Prometheus node_exporter as a systemd service
 variables:
   - name: LISTEN
@@ -16,9 +17,9 @@ components:
   - name: node-exporter
     required: true
     files:
-      # Add sha256: for each architecture you package; create prints it.
-      - source: https://github.com/prometheus/node_exporter/releases/download/v1.8.2/node_exporter-1.8.2.linux-###ZGAP_ARCH###.tar.gz
-        extract: node_exporter-1.8.2.linux-###ZGAP_ARCH###/node_exporter
+      # Pin each platform you package under sha256s: (linux/arm64: ...); create prints the sum.
+      - source: https://github.com/prometheus/node_exporter/releases/download/v1.8.2/node_exporter-1.8.2.###ZGAP_OS###-###ZGAP_ARCH###.tar.gz
+        extract: node_exporter-1.8.2.###ZGAP_OS###-###ZGAP_ARCH###/node_exporter
         target: /usr/local/bin/node_exporter
         mode: "0755"
       - source: node-exporter.service

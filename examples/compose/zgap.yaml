@@ -2,12 +2,13 @@
 # written, and the stack started:
 #
 #   zgap create examples/compose --arch amd64
-#   zgap deploy zgap-notes-amd64-1.0.0.tar.gz --images docker --target ops@box \
+#   zgap deploy zgap-notes-linux-amd64-1.0.0.tar.gz --images docker --target ops@box \
 #     --set DB_PASSWORD=...
 kind: ZgapPackage
 metadata:
   name: notes
   version: 1.0.0
+  os: linux
 variables:
   - name: DIR
     default: /opt/notes

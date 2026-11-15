@@ -40,9 +40,11 @@ type CreateOptions struct {
 	Dir string
 	// OutDir gets the package. Defaults to the current directory.
 	OutDir string
-	// Arch overrides metadata.architecture, which defaults to this
-	// machine's. Images are pulled for linux/<arch>.
-	Arch string
+	// OS and Arch override metadata.os and metadata.architecture, which
+	// default to this machine's. They fill ###ZGAP_OS### and ###ZGAP_ARCH###
+	// in file sources. Images are pulled for linux/<arch> whatever the OS:
+	// containers run Linux.
+	OS, Arch string
 	// HTTP downloads file sources.
 	HTTP *http.Client
 	// Images pulls images.
@@ -87,7 +89,17 @@ func Create(ctx context.Context, o CreateOptions) (*Created, error) {
 	if arch == "" {
 		arch = runtime.GOARCH
 	}
-	p.Metadata.Architecture = arch
+	goos := o.OS
+	if goos == "" {
+		goos = p.Metadata.OS
+	}
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	if !spec.PlatformPart.MatchString(goos) || !spec.PlatformPart.MatchString(arch) {
+		return nil, fmt.Errorf("platform %s/%s: use lowercase letters and digits", goos, arch)
+	}
+	p.Metadata.OS, p.Metadata.Architecture = goos, arch
 
 	if err := os.MkdirAll(o.OutDir, 0o755); err != nil {
 		return nil, err
@@ -98,13 +110,20 @@ func Create(ctx context.Context, o CreateOptions) (*Created, error) {
 	}
 	defer os.RemoveAll(stage)
 
-	archVals := map[string]string{"ZGAP_ARCH": arch}
+	platVals := map[string]string{"ZGAP_OS": goos, "ZGAP_ARCH": arch}
 	for ci := range p.Components {
 		c := &p.Components[ci]
 		for fi := range c.Files {
 			f := &c.Files[fi]
-			f.Source = spec.Render(f.Source, archVals)
-			f.Extract = spec.Render(f.Extract, archVals)
+			f.Source = spec.Render(f.Source, platVals)
+			f.Extract = spec.Render(f.Extract, platVals)
+			if len(f.SHA256s) > 0 {
+				sum, ok := f.SHA256s[goos+"/"+arch]
+				if !ok {
+					return nil, fmt.Errorf("component %s: files[%d] %s: sha256s has no %s/%s", c.Name, fi, f.Source, goos, arch)
+				}
+				f.SHA256, f.SHA256s = sum, nil
+			}
 			rel := path.Join("components", c.Name, "files", strconv.Itoa(fi))
 			if err := fetchFile(ctx, o, f, stage, rel); err != nil {
 				return nil, fmt.Errorf("component %s: files[%d] %s: %w", c.Name, fi, f.Source, err)
@@ -147,7 +166,7 @@ func Create(ctx context.Context, o CreateOptions) (*Created, error) {
 		}
 	}
 
-	p.Build = &spec.Build{Timestamp: o.Now().UTC().Format(time.RFC3339), Version: o.Version, Architecture: arch}
+	p.Build = &spec.Build{Timestamp: o.Now().UTC().Format(time.RFC3339), Version: o.Version, OS: goos, Architecture: arch}
 	y, err := p.Marshal()
 	if err != nil {
 		return nil, err
@@ -163,7 +182,7 @@ func Create(ctx context.Context, o CreateOptions) (*Created, error) {
 		return nil, err
 	}
 
-	name := "zgap-" + p.Metadata.Name + "-" + arch
+	name := "zgap-" + p.Metadata.Name + "-" + goos + "-" + arch
 	if p.Metadata.Version != "" {
 		name += "-" + p.Metadata.Version
 	}
