@@ -2,6 +2,6 @@
 /dist/
 cover.out
 *.test
-zgap-*.tar.gz
+*.zgap
 # Some global gitignores drop target/ (Rust); this one is a Go package.
 !/target/

@@ -60,8 +60,8 @@ func TestParseFlagsAnywhere(t *testing.T) {
 	v := fs.Bool("v", false, "")
 	var sets list
 	fs.Var(&sets, "set", "")
-	pos, err := parse(fs, []string{"pkg.tar.gz", "-v", "--set", "A=1", "--set=B=2"}, 1, 1)
-	if err != nil || len(pos) != 1 || pos[0] != "pkg.tar.gz" || !*v || sets.String() != "A=1,B=2" {
+	pos, err := parse(fs, []string{"pkg.zgap", "-v", "--set", "A=1", "--set=B=2"}, 1, 1)
+	if err != nil || len(pos) != 1 || pos[0] != "pkg.zgap" || !*v || sets.String() != "A=1,B=2" {
 		t.Fatalf("got %v %v %v %v", pos, *v, sets, err)
 	}
 	if _, err := parse(newFlags("x", "", &bytes.Buffer{}), []string{"a", "b"}, 1, 1); !errors.Is(err, errUsage) {
@@ -80,19 +80,19 @@ func TestRun(t *testing.T) {
 	if err := run(context.Background(), []string{"bogus"}, &out, &errb); !errors.Is(err, errUsage) || !strings.Contains(errb.String(), `unknown command "bogus"`) {
 		t.Fatalf("bogus: %v %q", err, errb.String())
 	}
-	if err := run(context.Background(), []string{"--set", "nope", "deploy", "x.tar.gz"}, &out, &errb); err == nil || !strings.Contains(err.Error(), "want NAME=value") {
+	if err := run(context.Background(), []string{"--set", "nope", "deploy", "x.zgap"}, &out, &errb); err == nil || !strings.Contains(err.Error(), "want NAME=value") {
 		t.Fatalf("flag before the command: %v", err)
 	}
-	if cmd, args := command([]string{"--dry-run", "deploy", "pkg.tar.gz"}); cmd != "deploy" || strings.Join(args, " ") != "--dry-run pkg.tar.gz" {
+	if cmd, args := command([]string{"--dry-run", "deploy", "pkg.zgap"}); cmd != "deploy" || strings.Join(args, " ") != "--dry-run pkg.zgap" {
 		t.Fatalf("command: %q %q", cmd, args)
 	}
 	if err := run(context.Background(), nil, &out, &errb); !errors.Is(err, errUsage) {
 		t.Fatalf("no args: %v", err)
 	}
-	if err := run(context.Background(), []string{"deploy", "x.tar.gz", "--set", "nope"}, &out, &errb); err == nil || !strings.Contains(err.Error(), "want NAME=value") {
+	if err := run(context.Background(), []string{"deploy", "x.zgap", "--set", "nope"}, &out, &errb); err == nil || !strings.Contains(err.Error(), "want NAME=value") {
 		t.Fatalf("bad --set: %v", err)
 	}
-	if err := run(context.Background(), []string{"deploy", "x.tar.gz", "--images", "dockr"}, &out, &errb); err == nil || !strings.Contains(err.Error(), "--images") {
+	if err := run(context.Background(), []string{"deploy", "x.zgap", "--images", "dockr"}, &out, &errb); err == nil || !strings.Contains(err.Error(), "--images") {
 		t.Fatalf("bad --images: %v", err)
 	}
 }
@@ -111,11 +111,21 @@ func TestExamples(t *testing.T) {
 		}
 		for _, c := range p.Components {
 			for _, file := range c.Files {
-				if strings.HasPrefix(file.Source, "http") {
+				if strings.HasPrefix(file.From, "http") {
 					continue
 				}
-				if _, err := os.Stat(filepath.Join(filepath.Dir(f), file.Source)); err != nil {
+				src := filepath.Join(filepath.Dir(f), file.From)
+				st, err := os.Stat(src)
+				if err != nil {
 					t.Errorf("%s: component %s: %v", f, c.Name, err)
+					continue
+				}
+				if !file.Template || st.IsDir() {
+					continue
+				}
+				b, _ := os.ReadFile(src)
+				if err := p.CheckVars(string(b)); err != nil {
+					t.Errorf("%s: %s: %v", f, file.From, err)
 				}
 			}
 		}
@@ -163,7 +173,7 @@ func TestCommand(t *testing.T) {
 		"-o verify create dir":             "create|-o verify dir",
 		"bogus x":                          "bogus|x",
 		"-h":                               "-h|",
-		"--dry-run pkg.tar.gz":             "--dry-run|pkg.tar.gz",
+		"--dry-run pkg.zgap":               "--dry-run|pkg.zgap",
 	} {
 		cmd, rest := command(strings.Fields(in))
 		if got := cmd + "|" + strings.Join(rest, " "); got != want {

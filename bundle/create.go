@@ -1,10 +1,10 @@
 // Package bundle builds zgap packages, opens and verifies them, and deploys
 // them to targets.
 //
-// A package is a gzipped tar: zgap.json first, checksums.txt second (the
-// sha256 of every other file, zgap.json included), then component files
-// under components/<name>/files/<n>/ and images as an OCI layout under
-// images/.
+// A package is a gzipped tar named <name>-<version>-<os>-<arch>.zgap:
+// zgap.json first, checksums.txt second (the sha256 of every other file,
+// zgap.json included), then component files under
+// components/<name>/files/<n>/ and images as an OCI layout under images/.
 package bundle
 
 import (
@@ -34,6 +34,9 @@ import (
 // ChecksumsFile lists the sha256 of every file in a package.
 const ChecksumsFile = "checksums.txt"
 
+// Ext ends every package's file name.
+const Ext = ".zgap"
+
 // CreateOptions configure Create.
 type CreateOptions struct {
 	// Spec is the package to build, from yamlspec.Load or made in Go.
@@ -44,16 +47,17 @@ type CreateOptions struct {
 	Dir string
 	// OutDir gets the package. Defaults to the current directory.
 	OutDir string
-	// OS and Arch override metadata.os and metadata.architecture, which
-	// default to this machine's. They fill ###ZGAP_OS### and ###ZGAP_ARCH###
-	// in file sources. Images are pulled for linux/<arch> whatever the OS:
+	// OS and Arch override the package's os and arch, which default to
+	// this machine's. They fill ${ZGAP_OS} and ${ZGAP_ARCH} in from and
+	// extract. Images are pulled for linux/<arch> whatever the OS:
 	// containers run Linux.
 	OS, Arch string
 	// HTTP downloads file sources.
 	HTTP *http.Client
 	// Images pulls images.
-	Images  *oci.Client
-	Log     io.Writer
+	Images *oci.Client
+	Log    io.Writer
+	// Version is the zgap that makes the package, recorded in its build.
 	Version string
 	Now     func() time.Time
 }
@@ -99,14 +103,14 @@ func Create(ctx context.Context, o CreateOptions) (*Created, error) {
 	}
 	arch := o.Arch
 	if arch == "" {
-		arch = p.Metadata.Architecture
+		arch = p.Arch
 	}
 	if arch == "" {
 		arch = runtime.GOARCH
 	}
 	goos := o.OS
 	if goos == "" {
-		goos = p.Metadata.OS
+		goos = p.OS
 	}
 	if goos == "" {
 		goos = runtime.GOOS
@@ -114,7 +118,7 @@ func Create(ctx context.Context, o CreateOptions) (*Created, error) {
 	if !spec.PlatformPart.MatchString(goos) || !spec.PlatformPart.MatchString(arch) {
 		return nil, fmt.Errorf("platform %s/%s: use lowercase letters and digits", goos, arch)
 	}
-	p.Metadata.OS, p.Metadata.Architecture = goos, arch
+	p.OS, p.Arch = goos, arch
 
 	if err := os.MkdirAll(o.OutDir, 0o755); err != nil {
 		return nil, err
@@ -125,23 +129,33 @@ func Create(ctx context.Context, o CreateOptions) (*Created, error) {
 	}
 	defer os.RemoveAll(stage)
 
-	platVals := map[string]string{"ZGAP_OS": goos, "ZGAP_ARCH": arch}
+	vals := map[string]string{spec.OSVar: goos, spec.ArchVar: arch, spec.NameVar: p.Name, spec.VersionVar: p.Version}
 	for ci := range p.Components {
 		c := &p.Components[ci]
 		for fi := range c.Files {
 			f := &c.Files[fi]
-			f.Source = spec.Render(f.Source, platVals)
-			f.Extract = spec.Render(f.Extract, platVals)
-			if len(f.SHA256s) > 0 {
-				sum, ok := f.SHA256s[goos+"/"+arch]
+			if f.From, err = spec.Expand(f.From, vals); err != nil {
+				return nil, err
+			}
+			if f.Extract, err = spec.Expand(f.Extract, vals); err != nil {
+				return nil, err
+			}
+			want := ""
+			if len(f.SHA256) > 0 {
+				sum, ok := f.SHA256.For(goos, arch)
 				if !ok {
-					return nil, fmt.Errorf("component %s: files[%d] %s: sha256s has no %s/%s", c.Name, fi, f.Source, goos, arch)
+					return nil, fmt.Errorf("component %s: files[%d] %s: sha256 has no %s/%s", c.Name, fi, f.From, goos, arch)
 				}
-				f.SHA256, f.SHA256s = sum, nil
+				want, f.SHA256 = sum, spec.Sum(sum)
 			}
 			rel := path.Join("components", c.Name, "files", strconv.Itoa(fi))
-			if err := fetchFile(ctx, o, f, stage, rel); err != nil {
-				return nil, fmt.Errorf("component %s: files[%d] %s: %w", c.Name, fi, f.Source, err)
+			if err := fetchFile(ctx, o, f, want, stage, rel); err != nil {
+				return nil, fmt.Errorf("component %s: files[%d] %s: %w", c.Name, fi, f.From, err)
+			}
+			if f.Template {
+				if err := checkTemplate(p, filepath.Join(stage, filepath.FromSlash(f.Path))); err != nil {
+					return nil, fmt.Errorf("component %s: files[%d] %s: template %w", c.Name, fi, f.From, err)
+				}
 			}
 		}
 	}
@@ -181,7 +195,7 @@ func Create(ctx context.Context, o CreateOptions) (*Created, error) {
 		}
 	}
 
-	p.Build = &spec.Build{Timestamp: o.Now().UTC().Format(time.RFC3339), Version: o.Version, OS: goos, Architecture: arch}
+	p.Build = &spec.Build{Time: o.Now().UTC().Format(time.RFC3339), Zgap: o.Version}
 	y, err := p.Manifest()
 	if err != nil {
 		return nil, err
@@ -197,11 +211,11 @@ func Create(ctx context.Context, o CreateOptions) (*Created, error) {
 		return nil, err
 	}
 
-	name := "zgap-" + p.Metadata.Name + "-" + goos + "-" + arch
-	if p.Metadata.Version != "" {
-		name += "-" + p.Metadata.Version
+	name := p.Name
+	if p.Version != "" {
+		name += "-" + p.Version
 	}
-	out := filepath.Join(o.OutDir, name+".tar.gz")
+	out := filepath.Join(o.OutDir, name+"-"+goos+"-"+arch+Ext)
 	created, err := writePackage(stage, out)
 	if err != nil {
 		return nil, err
@@ -213,16 +227,38 @@ func isURL(s string) bool {
 	return strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://")
 }
 
-// fetchFile puts one file source into the stage under rel and records
-// where in f.Path.
-func fetchFile(ctx context.Context, o CreateOptions, f *spec.File, stage, rel string) error {
+// checkTemplate checks every ${NAME} in a template file, or in each file
+// of a template directory, against the package's vars.
+func checkTemplate(p *spec.Package, name string) error {
+	return filepath.WalkDir(name, func(f string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		if err := p.CheckVars(string(b)); err != nil {
+			rel, _ := filepath.Rel(name, f)
+			if rel == "." {
+				return err
+			}
+			return fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
+		}
+		return nil
+	})
+}
+
+// fetchFile puts one file source into the stage under rel, checking it
+// against want if set, and records where in f.Path.
+func fetchFile(ctx context.Context, o CreateOptions, f *spec.File, want, stage, rel string) error {
 	dst := filepath.Join(stage, filepath.FromSlash(rel))
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return err
 	}
 	var src string
-	if isURL(f.Source) {
-		u, err := url.Parse(f.Source)
+	if isURL(f.From) {
+		u, err := url.Parse(f.From)
 		if err != nil {
 			return err
 		}
@@ -231,17 +267,17 @@ func fetchFile(ctx context.Context, o CreateOptions, f *spec.File, stage, rel st
 			base = "file"
 		}
 		src = filepath.Join(dst, ".download")
-		sum, err := download(ctx, o.HTTP, f.Source, src)
+		sum, err := download(ctx, o.HTTP, f.From, src)
 		if err != nil {
 			return err
 		}
-		if f.SHA256 != "" && sum != f.SHA256 {
-			return fmt.Errorf("sha256 is %s, want %s", sum, f.SHA256)
+		if want != "" && sum != want {
+			return fmt.Errorf("sha256 is %s, want %s", sum, want)
 		}
-		if f.SHA256 == "" {
-			fmt.Fprintf(o.Log, "fetch %s (sha256 %s, pin it with sha256:)\n", f.Source, sum)
+		if want == "" {
+			fmt.Fprintf(o.Log, "fetch %s (sha256 %s, pin it with sha256:)\n", f.From, sum)
 		} else {
-			fmt.Fprintf(o.Log, "fetch %s\n", f.Source)
+			fmt.Fprintf(o.Log, "fetch %s\n", f.From)
 		}
 		if f.Extract == "" {
 			f.Path = rel + "/" + base
@@ -249,7 +285,7 @@ func fetchFile(ctx context.Context, o CreateOptions, f *spec.File, stage, rel st
 		}
 		defer os.Remove(src)
 	} else {
-		src = f.Source
+		src = f.From
 		if !filepath.IsAbs(src) {
 			src = filepath.Join(o.Dir, src)
 		}
@@ -258,30 +294,30 @@ func fetchFile(ctx context.Context, o CreateOptions, f *spec.File, stage, rel st
 			return err
 		}
 		if st.IsDir() {
-			if f.Extract != "" || f.SHA256 != "" || f.Mode != "" {
+			if f.Extract != "" || want != "" || f.Mode != "" {
 				return fmt.Errorf("extract, sha256 and mode are for files, %s is a directory", src)
 			}
-			fmt.Fprintf(o.Log, "copy %s/\n", f.Source)
+			fmt.Fprintf(o.Log, "copy %s/\n", f.From)
 			f.Path, f.Dir = rel+"/dir", true
 			return copyTree(src, filepath.Join(dst, "dir"), stage)
 		}
-		if f.SHA256 != "" {
+		if want != "" {
 			sum, err := fileSHA256(src)
 			if err != nil {
 				return err
 			}
-			if sum != f.SHA256 {
-				return fmt.Errorf("sha256 is %s, want %s", sum, f.SHA256)
+			if sum != want {
+				return fmt.Errorf("sha256 is %s, want %s", sum, want)
 			}
 		}
 		if f.Extract == "" {
-			fmt.Fprintf(o.Log, "copy %s\n", f.Source)
+			fmt.Fprintf(o.Log, "copy %s\n", f.From)
 			base := filepath.Base(src)
 			f.Path = rel + "/" + base
 			return copyFile(src, filepath.Join(dst, base), st.Mode().Perm())
 		}
 	}
-	fmt.Fprintf(o.Log, "extract %s from %s\n", f.Extract, f.Source)
+	fmt.Fprintf(o.Log, "extract %s from %s\n", f.Extract, f.From)
 	isDir, err := extractMember(src, f.Extract, dst)
 	if err != nil {
 		return err

@@ -30,46 +30,43 @@ import (
 // YAML module in its go.sum. yamlspec's tests cover the YAML side.
 func testSpec(tarSum string) *spec.Package {
 	return &spec.Package{
-		Kind:     spec.Kind,
-		Metadata: spec.Metadata{Name: "demo", Version: "1.2.3"},
-		Variables: []spec.Variable{
-			{Name: "PREFIX", Required: true},
-			{Name: "GREETING", Default: "hello"},
+		Zgap:    spec.Format,
+		Name:    "demo",
+		Version: "1.2.3",
+		Vars: spec.Vars{
+			"PREFIX":   {Required: true},
+			"GREETING": {Default: "hello"},
 		},
 		Components: []spec.Component{
 			{
-				Name:     "app",
-				Required: true,
+				Name: "app",
 				Files: []spec.File{
-					{Source: "app.conf", Target: "###ZGAP_VAR_PREFIX###/etc/app.conf", Template: true, Mode: "0600"},
+					{From: "app.conf", To: "${PREFIX}/etc/app.conf", Template: true, Mode: "0600"},
 					{
-						Source: "https://files.test/releases/app-1.2.3-###ZGAP_OS###.tar.gz",
-						SHA256s: map[string]string{
+						From: "https://files.test/releases/app-${ZGAP_VERSION}-${ZGAP_OS}.tar.gz",
+						SHA256: spec.Sums{
 							"linux/arm64":  tarSum,
 							"darwin/arm64": strings.Repeat("0", 64),
 						},
 						Extract: "app-1.2.3/bin/app",
-						Target:  "###ZGAP_VAR_PREFIX###/bin/app",
+						To:      "${PREFIX}/bin/app",
 					},
-					{Source: "https://files.test/releases/web-###ZGAP_ARCH###.zip", Extract: "site", Target: "###ZGAP_VAR_PREFIX###/www"},
-					{Source: "assets", Target: "###ZGAP_VAR_PREFIX###/assets"},
+					{From: "https://files.test/releases/web-${ZGAP_ARCH}.zip", Extract: "site", To: "${PREFIX}/www"},
+					{From: "assets", To: "${PREFIX}/assets", Template: true},
 				},
 				Images: []string{"registry.test/team/app:1.2.3"},
-				Actions: spec.Actions{
-					Before: []spec.Action{{Cmd: `mkdir -p "$ZGAP_VAR_PREFIX" && echo before >> "$ZGAP_VAR_PREFIX/log"`}},
-					After: []spec.Action{
-						{Cmd: "echo world", SetVariable: "WHO"},
-						{Cmd: `echo "$ZGAP_VAR_GREETING $ZGAP_VAR_WHO from $ZGAP_COMPONENT on $ZGAP_OS/$ZGAP_ARCH" > "$ZGAP_VAR_PREFIX/greeting"`},
-					},
+				Before: []spec.Action{{Run: `mkdir -p "$PREFIX" && echo before >> "$PREFIX/log"`}},
+				After: []spec.Action{
+					{Run: "echo world", Save: "WHO"},
+					{Run: `echo "$GREETING $WHO from $ZGAP_COMPONENT on $ZGAP_OS/$ZGAP_ARCH" > "${PREFIX}/greeting"`},
 				},
 			},
-			{Name: "extra", Files: []spec.File{{Source: "app.conf", Target: "###ZGAP_VAR_PREFIX###/extra.conf"}}},
+			{Name: "extra", Optional: true, Files: []spec.File{{From: "app.conf", To: "${PREFIX}/extra.conf"}}},
 			{
-				Name: "broken",
-				Actions: spec.Actions{
-					After:     []spec.Action{{Cmd: "exit 3"}},
-					OnFailure: []spec.Action{{Cmd: `echo cleaned > "$ZGAP_VAR_PREFIX/failed"`}},
-				},
+				Name:     "broken",
+				Optional: true,
+				After:    []spec.Action{{Run: "exit 3"}},
+				Rollback: []spec.Action{{Run: `echo cleaned > "$PREFIX/failed"`}},
 			},
 		},
 	}
@@ -125,10 +122,10 @@ func newEnv(t *testing.T) *env {
 	e.tr = ocitest.Transport{"files.test": files, "registry.test": e.reg}
 
 	e.spec = testSpec(e.tarSum)
-	os.WriteFile(filepath.Join(e.dir, "app.conf"), []byte("greeting=###ZGAP_VAR_GREETING###\nprefix=###ZGAP_VAR_PREFIX###\n"), 0o644)
+	os.WriteFile(filepath.Join(e.dir, "app.conf"), []byte("greeting=${GREETING}\nprefix=${PREFIX}\nshell=$${HOME}\n"), 0o644)
 	os.MkdirAll(filepath.Join(e.dir, "assets", "img"), 0o755)
 	os.WriteFile(filepath.Join(e.dir, "assets", "img", "logo.svg"), []byte("<svg/>"), 0o644)
-	os.WriteFile(filepath.Join(e.dir, "assets", "run.sh"), []byte("#!/bin/sh\n"), 0o755)
+	os.WriteFile(filepath.Join(e.dir, "assets", "run.sh"), []byte("#!/bin/sh\necho ${ZGAP_NAME} $1 ${1}\n"), 0o755)
 	return e
 }
 
@@ -148,7 +145,7 @@ func (e *env) create(t *testing.T) *Created {
 func TestCreateAndDeployLocal(t *testing.T) {
 	e := newEnv(t)
 	c := e.create(t)
-	if filepath.Base(c.Path) != "zgap-demo-linux-arm64-1.2.3.tar.gz" || len(c.SHA256) != 64 {
+	if filepath.Base(c.Path) != "demo-1.2.3-linux-arm64.zgap" || len(c.SHA256) != 64 {
 		t.Fatalf("created %+v", c)
 	}
 	if entries, _ := os.ReadDir(filepath.Join(e.dir, "out")); len(entries) != 1 {
@@ -159,8 +156,8 @@ func TestCreateAndDeployLocal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Build == nil || p.Build.Timestamp != "2026-01-02T03:04:05Z" || p.Metadata.Architecture != "arm64" {
-		t.Fatalf("build info: %+v %+v", p.Build, p.Metadata)
+	if p.Build == nil || p.Build.Time != "2026-01-02T03:04:05Z" || p.Build.Zgap != "test" || p.Arch != "arm64" || p.OS != "linux" {
+		t.Fatalf("build info: %+v %s/%s", p.Build, p.OS, p.Arch)
 	}
 	f := p.Components[0].Files
 	if f[1].Path != "components/app/files/1/app" || f[2].Path != "components/app/files/2/dir" || !f[2].Dir || !f[3].Dir {
@@ -177,7 +174,7 @@ func TestCreateAndDeployLocal(t *testing.T) {
 	var log, stdout bytes.Buffer
 	err = Deploy(context.Background(), o, target.Local{}, DeployOptions{
 		Set:    map[string]string{"PREFIX": prefix},
-		Images: ImageDest{Load: `cat > "$ZGAP_VAR_PREFIX/images.tar"`},
+		Images: ImageDest{Load: `cat > "$PREFIX/images.tar"`},
 		Log:    &log, Stdout: &stdout, Stderr: &stdout,
 	})
 	if err != nil {
@@ -190,7 +187,7 @@ func TestCreateAndDeployLocal(t *testing.T) {
 		}
 		return string(b)
 	}
-	if got := read("etc/app.conf"); got != "greeting=hello\nprefix="+prefix+"\n" {
+	if got := read("etc/app.conf"); got != "greeting=hello\nprefix="+prefix+"\nshell=${HOME}\n" {
 		t.Errorf("template: %q", got)
 	}
 	if st, _ := os.Stat(filepath.Join(prefix, "etc/app.conf")); st.Mode().Perm() != 0o600 {
@@ -205,8 +202,8 @@ func TestCreateAndDeployLocal(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(prefix, "www/other.txt")); err == nil {
 		t.Error("deployed a file outside the extracted directory")
 	}
-	if read("assets/img/logo.svg") != "<svg/>" {
-		t.Error("local directory not deployed")
+	if read("assets/img/logo.svg") != "<svg/>" || read("assets/run.sh") != "#!/bin/sh\necho demo $1 ${1}\n" {
+		t.Error("local template directory not deployed")
 	}
 	if st, _ := os.Stat(filepath.Join(prefix, "assets/run.sh")); st.Mode().Perm()&0o100 == 0 {
 		t.Error("directory file lost its execute bit")
@@ -265,13 +262,13 @@ func TestDeploySelectionAndFailures(t *testing.T) {
 		t.Fatalf("missing variable: %v", err)
 	}
 	bad := opts
-	bad.Components = []string{"nope"}
+	bad.With = []string{"nope"}
 	if err := Deploy(context.Background(), o, target.Local{}, bad); err == nil || !strings.Contains(err.Error(), `no component "nope"`) {
 		t.Fatalf("unknown component: %v", err)
 	}
 
 	extra := opts
-	extra.Components = []string{"extra"}
+	extra.With = []string{"extra"}
 	if err := Deploy(context.Background(), o, target.Local{}, extra); err != nil {
 		t.Fatal(err)
 	}
@@ -280,13 +277,18 @@ func TestDeploySelectionAndFailures(t *testing.T) {
 	}
 
 	broken := opts
-	broken.Components = []string{"broken"}
+	broken.Only = []string{"broken"}
 	err = Deploy(context.Background(), o, target.Local{}, broken)
 	if err == nil || !strings.Contains(err.Error(), "component broken") {
 		t.Fatalf("failing action: %v", err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(prefix, "failed")); string(b) != "cleaned\n" {
-		t.Fatal("onFailure didn't run")
+		t.Fatal("rollback didn't run")
+	}
+	both := opts
+	both.With, both.Only = []string{"extra"}, []string{"broken"}
+	if err := Deploy(context.Background(), o, target.Local{}, both); err == nil || !strings.Contains(err.Error(), "pass one") {
+		t.Fatalf("--with and --only: %v", err)
 	}
 }
 
@@ -436,13 +438,13 @@ func TestOpenRejectsInjectedEntries(t *testing.T) {
 
 func TestCreateChecksSHA256(t *testing.T) {
 	e := newEnv(t)
-	e.spec.Components[0].Files[1].SHA256s["linux/arm64"] = strings.Repeat("0", 64)
+	e.spec.Components[0].Files[1].SHA256["linux/arm64"] = strings.Repeat("0", 64)
 	_, err := Create(context.Background(), CreateOptions{Spec: e.load(t), Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), OS: "linux", Arch: "arm64", HTTP: e.tr.Client()})
 	if err == nil || !strings.Contains(err.Error(), "want 0000") {
 		t.Fatalf("got %v", err)
 	}
 	_, err = Create(context.Background(), CreateOptions{Spec: e.load(t), Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), OS: "linux", Arch: "riscv64", HTTP: e.tr.Client()})
-	if err == nil || !strings.Contains(err.Error(), "sha256s has no linux/riscv64") {
+	if err == nil || !strings.Contains(err.Error(), "sha256 has no linux/riscv64") {
 		t.Fatalf("unpinned platform: %v", err)
 	}
 	if entries, _ := os.ReadDir(filepath.Join(e.dir, "out")); len(entries) != 0 {
@@ -510,18 +512,18 @@ func (e *env) load(t *testing.T) *spec.Package {
 // as it was: rendering, pins and the build record go on a copy.
 func TestCreateFromGo(t *testing.T) {
 	e := newEnv(t)
-	sum := sha256.Sum256([]byte("#!/bin/sh\n"))
+	sum := sha256.Sum256([]byte("#!/bin/sh\necho ${ZGAP_NAME} $1 ${1}\n"))
 	p := &spec.Package{
-		Kind:     spec.Kind,
-		Metadata: spec.Metadata{Name: "lib", Version: "1.0.0"},
+		Zgap:    spec.Format,
+		Name:    "lib",
+		Version: "1.0.0",
 		Components: []spec.Component{{
-			Name:     "tool",
-			Required: true,
+			Name: "tool",
 			Files: []spec.File{{
-				Source:  "assets/run.sh",
-				SHA256s: map[string]string{"linux/arm64": hex.EncodeToString(sum[:])},
-				Target:  "/opt/tool/run.sh",
-				Mode:    "0755",
+				From:   "assets/run.sh",
+				SHA256: spec.Sums{"linux/arm64": hex.EncodeToString(sum[:])},
+				To:     "/opt/tool/run.sh",
+				Mode:   "0755",
 			}},
 		}},
 	}
@@ -537,7 +539,7 @@ func TestCreateFromGo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f := got.Components[0].Files[0]; f.SHA256 != hex.EncodeToString(sum[:]) || f.SHA256s != nil || got.Build.OS != "linux" {
+	if f := got.Components[0].Files[0]; len(f.SHA256) != 1 || f.SHA256[""] != hex.EncodeToString(sum[:]) || got.OS != "linux" {
 		t.Fatalf("packaged %+v, build %+v", f, got.Build)
 	}
 	if _, err := Create(context.Background(), CreateOptions{Dir: e.dir}); err == nil {
@@ -570,8 +572,8 @@ func TestOpenOlderPackage(t *testing.T) {
 func TestCreateSourceDirHoldsOutDir(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o644)
-	p := &spec.Package{Kind: spec.Kind, Metadata: spec.Metadata{Name: "tree"}, Components: []spec.Component{
-		{Name: "app", Required: true, Files: []spec.File{{Source: ".", Target: "/opt/tree"}}},
+	p := &spec.Package{Zgap: spec.Format, Name: "tree", Components: []spec.Component{
+		{Name: "app", Files: []spec.File{{From: ".", To: "/opt/tree"}}},
 	}}
 	c, err := Create(context.Background(), CreateOptions{Spec: p, Dir: dir, OutDir: dir, OS: "linux", Arch: "arm64"})
 	if err != nil {
@@ -589,5 +591,16 @@ func TestCreateSourceDirHoldsOutDir(t *testing.T) {
 	}
 	if strings.Join(names, ",") != "a.txt" {
 		t.Fatalf("copied %v, want just a.txt", names)
+	}
+}
+
+// A template naming a var the package doesn't have fails on the connected
+// machine, not on the target.
+func TestCreateChecksTemplateVars(t *testing.T) {
+	e := newEnv(t)
+	os.WriteFile(filepath.Join(e.dir, "assets", "img", "bad.conf"), []byte("port=${PROT}\n"), 0o644)
+	_, err := Create(context.Background(), CreateOptions{Spec: e.load(t), Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), OS: "linux", Arch: "arm64", HTTP: e.tr.Client(), Images: &oci.Client{HTTP: e.tr.Client()}})
+	if err == nil || !strings.Contains(err.Error(), "img/bad.conf: ${PROT}: no such var") {
+		t.Fatalf("got %v", err)
 	}
 }

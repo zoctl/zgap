@@ -2,9 +2,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: whoami
-  namespace: ###ZGAP_VAR_NAMESPACE###
+  namespace: ${NAMESPACE}
 spec:
-  replicas: ###ZGAP_VAR_REPLICAS###
+  replicas: ${REPLICAS}
   selector:
     matchLabels:
       app: whoami
@@ -24,7 +24,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: whoami
-  namespace: ###ZGAP_VAR_NAMESPACE###
+  namespace: ${NAMESPACE}
 spec:
   selector:
     app: whoami

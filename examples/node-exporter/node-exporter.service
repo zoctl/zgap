@@ -3,7 +3,7 @@ Description=Prometheus node_exporter
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/node_exporter --web.listen-address=###ZGAP_VAR_LISTEN###
+ExecStart=/usr/local/bin/node_exporter --web.listen-address=${LISTEN}
 DynamicUser=yes
 Restart=on-failure
 

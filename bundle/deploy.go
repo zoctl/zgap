@@ -61,7 +61,7 @@ func ParseImageDest(s string) (ImageDest, error) {
 	return ImageDest{}, fmt.Errorf("--images %q: want docker, podman, nerdctl, ctr, k3s, cmd:<command> or a registry URL", s)
 }
 
-// Address is host[:port][/prefix], what ZGAP_REGISTRY holds.
+// Address is host[:port][/prefix], what ${ZGAP_REGISTRY} holds.
 func (d ImageDest) Address() string {
 	if d.Prefix == "" {
 		return d.Registry
@@ -78,9 +78,9 @@ func (d ImageDest) String() string {
 
 // DeployOptions configure Deploy.
 type DeployOptions struct {
-	// Components to deploy besides the required ones. Empty means the
-	// required and default ones.
-	Components []string
+	// With adds optional components to the ones that aren't. Only
+	// deploys exactly the components it names instead.
+	With, Only []string
 	Set        map[string]string
 	Images     ImageDest
 	// Registry pushes images when Images is a registry.
@@ -91,29 +91,31 @@ type DeployOptions struct {
 	Log            io.Writer
 }
 
-// Select returns the components to deploy, in package order.
-func Select(p *spec.Package, names []string) ([]spec.Component, error) {
-	want := map[string]bool{}
-	for _, n := range names {
-		want[n] = true
+// Select returns the components to deploy, in package order: every one
+// that isn't optional plus those in with, or exactly those in only.
+func Select(p *spec.Package, with, only []string) ([]spec.Component, error) {
+	if len(with) > 0 && len(only) > 0 {
+		return nil, fmt.Errorf("--with adds to the components, --only replaces them: pass one")
 	}
-	for n := range want {
+	want := map[string]bool{}
+	for _, n := range append(append([]string{}, with...), only...) {
 		found := false
 		for _, c := range p.Components {
 			found = found || c.Name == n
 		}
 		if !found {
-			return nil, fmt.Errorf("no component %q in %s", n, p.Metadata.Name)
+			return nil, fmt.Errorf("no component %q in %s", n, p.Name)
 		}
+		want[n] = true
 	}
 	var out []spec.Component
 	for _, c := range p.Components {
-		if c.Required || want[c.Name] || (len(names) == 0 && c.Default) {
+		if want[c.Name] || (len(only) == 0 && !c.Optional) {
 			out = append(out, c)
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("nothing to deploy: no required or default components, pass --components")
+		return nil, fmt.Errorf("nothing to deploy: every component is optional, pass --with")
 	}
 	return out, nil
 }
@@ -139,11 +141,11 @@ func Deploy(ctx context.Context, o *Opened, t target.Target, opts DeployOptions)
 	if opts.Stderr == nil {
 		opts.Stderr = io.Discard
 	}
-	comps, err := Select(o.Spec, opts.Components)
+	comps, err := Select(o.Spec, opts.With, opts.Only)
 	if err != nil {
 		return err
 	}
-	vars, err := o.Spec.ResolveVariables(opts.Set)
+	vars, err := o.Spec.ResolveVars(opts.Set)
 	if err != nil {
 		return err
 	}
@@ -176,7 +178,7 @@ func Deploy(ctx context.Context, o *Opened, t target.Target, opts DeployOptions)
 			return fmt.Errorf("%s: component %s: %w", d.name, c.Name, err)
 		}
 	}
-	d.logf("%s: deployed %s %s", d.name, o.Spec.Metadata.Name, o.Spec.Metadata.Version)
+	d.logf("%s: deployed %s %s", d.name, o.Spec.Name, o.Spec.Version)
 	return nil
 }
 
@@ -184,28 +186,29 @@ func (d *deployer) logf(format string, args ...any) {
 	fmt.Fprintf(d.opts.Log, format+"\n", args...)
 }
 
-// env is what actions see and what ###KEY### in templates and targets
-// turns into.
+// env is what ${NAME} turns into and what actions get as environment
+// variables: the package's vars, saved values and the built-ins.
 func (d *deployer) env(component string) map[string]string {
 	m := map[string]string{
-		"ZGAP_PACKAGE_NAME":    d.o.Spec.Metadata.Name,
-		"ZGAP_PACKAGE_VERSION": d.o.Spec.Metadata.Version,
-		"ZGAP_OS":              d.o.Spec.Metadata.OS,
-		"ZGAP_ARCH":            d.o.Spec.Metadata.Architecture,
-		"ZGAP_COMPONENT":       component,
+		spec.NameVar:      d.o.Spec.Name,
+		spec.VersionVar:   d.o.Spec.Version,
+		spec.OSVar:        d.o.Spec.OS,
+		spec.ArchVar:      d.o.Spec.Arch,
+		spec.ComponentVar: component,
+		spec.RegistryVar:  d.opts.Images.Address(),
 	}
-	if d.opts.Images.Registry != "" {
-		m["ZGAP_REGISTRY"] = d.opts.Images.Address()
+	if d.opts.Images.Registry == "" {
+		m[spec.RegistryVar] = ""
 	}
 	for k, v := range d.vars {
-		m["ZGAP_VAR_"+k] = v
+		m[k] = v
 	}
 	return m
 }
 
 func (d *deployer) component(ctx context.Context, c spec.Component) error {
 	d.logf("%s: component %s", d.name, c.Name)
-	err := d.actions(ctx, c.Name, c.Actions.Before)
+	err := d.actions(ctx, c.Name, c.Before)
 	if err == nil {
 		err = d.files(ctx, c)
 	}
@@ -213,12 +216,12 @@ func (d *deployer) component(ctx context.Context, c spec.Component) error {
 		err = d.images(ctx, c)
 	}
 	if err == nil {
-		err = d.actions(ctx, c.Name, c.Actions.After)
+		err = d.actions(ctx, c.Name, c.After)
 	}
-	if err != nil && len(c.Actions.OnFailure) > 0 && !d.opts.DryRun {
-		d.logf("%s: component %s failed, running onFailure", d.name, c.Name)
-		if ferr := d.actions(ctx, c.Name, c.Actions.OnFailure); ferr != nil {
-			d.logf("%s: onFailure: %v", d.name, ferr)
+	if err != nil && len(c.Rollback) > 0 && !d.opts.DryRun {
+		d.logf("%s: component %s failed, rolling back", d.name, c.Name)
+		if rerr := d.actions(ctx, c.Name, c.Rollback); rerr != nil {
+			d.logf("%s: rollback: %v", d.name, rerr)
 		}
 	}
 	return err
@@ -228,27 +231,30 @@ func (d *deployer) actions(ctx context.Context, component string, list []spec.Ac
 	for _, a := range list {
 		desc := a.Description
 		if desc == "" {
-			desc, _, _ = strings.Cut(strings.TrimSpace(a.Cmd), "\n")
+			desc, _, _ = strings.Cut(strings.TrimSpace(a.Run), "\n")
 		}
 		d.logf("  run %s", desc)
+		env := d.env(component)
+		dir, err := spec.Expand(a.Dir, env)
+		if err != nil {
+			return fmt.Errorf("%q: dir: %w", desc, err)
+		}
 		if d.opts.DryRun {
-			if a.SetVariable != "" {
-				d.vars[a.SetVariable] = "<" + a.SetVariable + ">"
+			if a.Save != "" {
+				d.vars[a.Save] = "<" + a.Save + ">"
 			}
 			continue
 		}
-		env := d.env(component)
-		script := target.Script(env, spec.Render(a.Dir, env), a.Cmd)
 		stdout := d.opts.Stdout
 		var out bytes.Buffer
-		if a.SetVariable != "" {
+		if a.Save != "" {
 			stdout = &out
 		}
-		if err := d.t.Run(ctx, script, nil, stdout, d.opts.Stderr); err != nil {
-			return fmt.Errorf("action %q: %w", desc, err)
+		if err := d.t.Run(ctx, target.Script(env, dir, a.Run), nil, stdout, d.opts.Stderr); err != nil {
+			return fmt.Errorf("%q: %w", desc, err)
 		}
-		if a.SetVariable != "" {
-			d.vars[a.SetVariable] = strings.TrimRight(out.String(), "\r\n")
+		if a.Save != "" {
+			d.vars[a.Save] = strings.TrimRight(out.String(), "\r\n")
 		}
 	}
 	return nil
@@ -257,12 +263,12 @@ func (d *deployer) actions(ctx context.Context, component string, list []spec.Ac
 func (d *deployer) files(ctx context.Context, c spec.Component) error {
 	for i, f := range c.Files {
 		env := d.env(c.Name)
-		dst := path.Clean(spec.Render(f.Target, env))
-		if strings.Contains(dst, "###") {
-			return fmt.Errorf("files[%d]: target %s has an unset variable", i, dst)
+		dst, err := spec.Expand(f.To, env)
+		if err != nil {
+			return fmt.Errorf("files[%d]: to: %w", i, err)
 		}
-		if !path.IsAbs(dst) {
-			return fmt.Errorf("files[%d]: target %s is not absolute", i, dst)
+		if dst = path.Clean(dst); !path.IsAbs(dst) {
+			return fmt.Errorf("files[%d]: to %s is not absolute", i, dst)
 		}
 		if f.Path == "" {
 			return fmt.Errorf("files[%d]: not in the package", i)
@@ -306,7 +312,11 @@ func (d *deployer) writeFile(ctx context.Context, src, dst string, mode fs.FileM
 		if err != nil {
 			return err
 		}
-		return target.WriteFile(ctx, d.t, dst, mode, strings.NewReader(spec.Render(string(b), env)))
+		s, err := spec.Expand(string(b), env)
+		if err != nil {
+			return fmt.Errorf("%s: %w", dst, err)
+		}
+		return target.WriteFile(ctx, d.t, dst, mode, strings.NewReader(s))
 	}
 	f, err := os.Open(src)
 	if err != nil {
@@ -412,7 +422,11 @@ func writeTree(w io.Writer, dir string, template bool, env map[string]string) er
 			if err != nil {
 				return err
 			}
-			b = []byte(spec.Render(string(b), env))
+			s, err := spec.Expand(string(b), env)
+			if err != nil {
+				return fmt.Errorf("%s: %w", hdr.Name, err)
+			}
+			b = []byte(s)
 			hdr.Size = int64(len(b))
 			if err := tw.WriteHeader(hdr); err != nil {
 				return err

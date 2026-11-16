@@ -1,36 +1,29 @@
 # A release binary plus a systemd unit, for any Linux host over SSH:
 #
 #   zgap create examples/node-exporter --arch arm64
-#   zgap deploy zgap-node-exporter-linux-arm64-1.8.2.tar.gz --sudo \
+#   zgap deploy node-exporter-1.8.2-linux-arm64.zgap --sudo \
 #     --target ops@host1 --target ops@host2
-kind: ZgapPackage
-metadata:
-  name: node-exporter
-  version: 1.8.2
-  os: linux
-  description: Prometheus node_exporter as a systemd service
-variables:
-  - name: LISTEN
-    description: address node_exporter listens on
-    default: ":9100"
+zgap: 1
+name: node-exporter
+version: 1.8.2
+os: linux
+description: Prometheus node_exporter as a systemd service
+vars:
+  LISTEN: {default: ":9100", description: address node_exporter listens on}
 components:
   - name: node-exporter
-    required: true
     files:
-      # Pin each platform you package under sha256s: (linux/arm64: ...); create prints the sum.
-      - source: https://github.com/prometheus/node_exporter/releases/download/v1.8.2/node_exporter-1.8.2.###ZGAP_OS###-###ZGAP_ARCH###.tar.gz
-        extract: node_exporter-1.8.2.###ZGAP_OS###-###ZGAP_ARCH###/node_exporter
-        target: /usr/local/bin/node_exporter
+      # Pin each platform you package under sha256: (linux/arm64: ...); create prints the sum.
+      - from: https://github.com/prometheus/node_exporter/releases/download/v${ZGAP_VERSION}/node_exporter-${ZGAP_VERSION}.${ZGAP_OS}-${ZGAP_ARCH}.tar.gz
+        extract: node_exporter-${ZGAP_VERSION}.${ZGAP_OS}-${ZGAP_ARCH}/node_exporter
+        to: /usr/local/bin/node_exporter
         mode: "0755"
-      - source: node-exporter.service
-        target: /etc/systemd/system/node-exporter.service
+      - from: node-exporter.service
+        to: /etc/systemd/system/node-exporter.service
         template: true
-    actions:
-      before:
-        - description: stop the old version
-          cmd: systemctl stop node-exporter 2>/dev/null || true
-      after:
-        - description: start node-exporter
-          cmd: systemctl daemon-reload && systemctl enable --now node-exporter
-        - description: check it answers
-          cmd: sleep 1 && systemctl is-active node-exporter
+    before:
+      - systemctl stop node-exporter 2>/dev/null || true
+    after:
+      - systemctl daemon-reload && systemctl enable --now node-exporter
+      - run: sleep 1 && systemctl is-active node-exporter
+        description: check it answers

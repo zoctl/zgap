@@ -32,7 +32,7 @@ const usage = `zgap packages software on a connected machine and installs it on 
 that aren't.
 
   zgap create [dir]          fetch what dir/zgap.yaml names into one package
-  zgap inspect <package>     print a package's zgap.yaml
+  zgap inspect <package>     print a package's definition as zgap.yaml
   zgap verify <package>      check every file in a package against its checksums
   zgap deploy <package>      install a package here, over SSH, into a container
                              runtime or a registry
@@ -165,8 +165,8 @@ func httpClient(insecure bool) *http.Client {
 func create(ctx context.Context, args []string, stderr io.Writer) error {
 	fs := newFlags("create", "[dir]", stderr)
 	out := fs.String("o", ".", "directory to write the package to")
-	goos := fs.String("os", "", "OS to package files for, filling ###ZGAP_OS### (default metadata.os, else this machine's)")
-	arch := fs.String("arch", "", "architecture to package for, filling ###ZGAP_ARCH### and pulling linux/<arch> images (default metadata.architecture, else this machine's)")
+	goos := fs.String("os", "", "OS to package files for, filling ${ZGAP_OS} (default the package's os, else this machine's)")
+	arch := fs.String("arch", "", "architecture to package for, filling ${ZGAP_ARCH} and pulling linux/<arch> images (default the package's arch, else this machine's)")
 	plain := fs.String("plain-http", "", "comma-separated registries to pull from over http")
 	insecure := fs.Bool("insecure", false, "skip TLS verification for downloads and registries")
 	pos, err := parse(fs, args, 0, 1)
@@ -227,7 +227,7 @@ func verify(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "%s: ok, %s %s for %s/%s\n", pos[0], p.Metadata.Name, p.Metadata.Version, p.Metadata.OS, p.Metadata.Architecture)
+	fmt.Fprintf(stdout, "%s: ok, %s %s for %s/%s\n", pos[0], p.Name, p.Version, p.OS, p.Arch)
 	return nil
 }
 
@@ -235,8 +235,9 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	fs := newFlags("deploy", "<package>", stderr)
 	var targets, sets, identities list
 	fs.Var(&targets, "target", "where to install: local, or [ssh://][user@]host[:port] (repeatable, default local)")
-	fs.Var(&sets, "set", "NAME=value for a package variable (repeatable)")
-	comps := fs.String("components", "", "comma-separated optional components to deploy besides the required ones (default: required and default ones)")
+	fs.Var(&sets, "set", "NAME=value for one of the package's vars (repeatable)")
+	with := fs.String("with", "", "comma-separated optional components to deploy as well")
+	only := fs.String("only", "", "comma-separated components to deploy instead of every one that isn't optional")
 	images := fs.String("images", "", "where images go: docker, podman, nerdctl, ctr, k3s, cmd:<command reading an archive on stdin>, or a registry URL like https://registry:5000/prefix")
 	sudo := fs.Bool("sudo", false, "run everything on the target through sudo -n")
 	fs.Var(&identities, "identity", "SSH private key (repeatable, default ssh_config IdentityFile, then ~/.ssh/id_*)")
@@ -256,17 +257,11 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 		}
 		set[k] = v
 	}
-	var names []string
-	for _, n := range strings.Split(*comps, ",") {
-		if n = strings.TrimSpace(n); n != "" {
-			names = append(names, n)
-		}
-	}
 	dest, err := bundle.ParseImageDest(*images)
 	if err != nil {
 		return err
 	}
-	opts := bundle.DeployOptions{Components: names, Set: set, Images: dest, DryRun: *dryRun, Stdout: stdout, Stderr: stderr, Log: stderr}
+	opts := bundle.DeployOptions{With: names(*with), Only: names(*only), Set: set, Images: dest, DryRun: *dryRun, Stdout: stdout, Stderr: stderr, Log: stderr}
 	if dest.Registry != "" {
 		opts.Registry = &oci.Client{
 			HTTP:        httpClient(*insecure),
@@ -301,6 +296,16 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 		}
 	}
 	return nil
+}
+
+func names(s string) []string {
+	var out []string
+	for _, n := range strings.Split(s, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 func dial(ctx context.Context, name string, o sshtarget.Options) (target.Target, error) {
