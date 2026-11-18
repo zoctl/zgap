@@ -158,6 +158,35 @@ func Create(ctx context.Context, o CreateOptions) (*Created, error) {
 				}
 			}
 		}
+		for mi := range c.Manifests {
+			m := &c.Manifests[mi]
+			f := spec.File{From: m.From, Extract: m.Extract}
+			if f.From, err = spec.Expand(f.From, vals); err != nil {
+				return nil, err
+			}
+			if f.Extract, err = spec.Expand(f.Extract, vals); err != nil {
+				return nil, err
+			}
+			m.From, m.Extract = f.From, f.Extract
+			want := ""
+			if len(m.SHA256) > 0 {
+				sum, ok := m.SHA256.For(goos, arch)
+				if !ok {
+					return nil, fmt.Errorf("component %s: manifests[%d] %s: sha256 has no %s/%s", c.Name, mi, m.From, goos, arch)
+				}
+				want, m.SHA256 = sum, spec.Sum(sum)
+			}
+			rel := path.Join("components", c.Name, "manifests", strconv.Itoa(mi))
+			if err := fetchFile(ctx, o, &f, want, stage, rel); err != nil {
+				return nil, fmt.Errorf("component %s: manifests[%d] %s: %w", c.Name, mi, m.From, err)
+			}
+			m.Path, m.Dir = f.Path, f.Dir
+			if m.Template {
+				if err := checkTemplate(p, filepath.Join(stage, filepath.FromSlash(m.Path))); err != nil {
+					return nil, fmt.Errorf("component %s: manifests[%d] %s: template %w", c.Name, mi, m.From, err)
+				}
+			}
+		}
 	}
 
 	var refs []oci.Reference

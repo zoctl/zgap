@@ -1,0 +1,27 @@
+# Images pushed to the cluster's registry and manifests applied to the
+# cluster from the machine running zgap, their images pointed at that
+# registry, with no kubectl:
+#
+#   zgap create examples/kubernetes --arch amd64
+#   zgap deploy whoami-k8s-1.0.0-linux-amd64.zgap \
+#     --images https://registry.internal:5000/airgap \
+#     --kube-context prod --set NAMESPACE=web
+#
+# The images go from this machine to the registry, so --target stays
+# local. Each node has to trust the registry.
+zgap: 1
+name: whoami-k8s
+version: 1.0.0
+os: linux
+vars:
+  NAMESPACE: whoami
+  REPLICAS: "2"
+components:
+  - name: app
+    description: the images and the Namespace, Deployment and Service
+    images:
+      - traefik/whoami:v1.10
+    manifests:
+      - from: k8s
+        template: true
+        namespace: ${NAMESPACE}

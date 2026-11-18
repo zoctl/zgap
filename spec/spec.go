@@ -1,5 +1,6 @@
 // Package spec defines a zgap package: its name, the vars it takes and the
-// components it installs, each made of images, files and shell steps. A
+// components it installs, each made of images, files, Kubernetes manifests
+// and shell steps. A
 // program can build a Package in Go; package yamlspec reads one from
 // zgap.yaml. Inside a package archive the definition is zgap.json, so
 // reading a package needs only the standard library.
@@ -85,6 +86,8 @@ type Component struct {
 	Optional    bool     `json:"optional,omitempty" yaml:"optional,omitempty"`
 	Images      []string `json:"images,omitempty" yaml:"images,omitempty"`
 	Files       []File   `json:"files,omitempty" yaml:"files,omitempty"`
+	// Manifests are applied to a Kubernetes cluster after the images.
+	Manifests []Manifest `json:"manifests,omitempty" yaml:"manifests,omitempty"`
 	// Before runs first, After last; Rollback runs if anything fails.
 	Before   []Action `json:"before,omitempty" yaml:"before,omitempty"`
 	After    []Action `json:"after,omitempty" yaml:"after,omitempty"`
@@ -100,6 +103,28 @@ type File struct {
 	Extract  string `json:"extract,omitempty" yaml:"extract,omitempty"`
 	Mode     string `json:"mode,omitempty" yaml:"mode,omitempty"`
 	Template bool   `json:"template,omitempty" yaml:"template,omitempty"`
+	// Images points every image: in the file, YAML or JSON, at the image
+	// the deploy loaded or pushed. In a directory it's every .yaml, .yml
+	// and .json file.
+	Images bool `json:"images,omitempty" yaml:"images,omitempty"`
+
+	// Set by zgap create.
+	Path string `json:"path,omitempty" yaml:"path,omitempty"`
+	Dir  bool   `json:"dir,omitempty" yaml:"dir,omitempty"`
+}
+
+// Manifest is Kubernetes YAML or JSON, fetched at create time like a file
+// (a directory holds every .yaml, .yml and .json file in it) and applied
+// to a cluster at deploy time, with every image: pointed at the image the
+// deploy loaded or pushed.
+type Manifest struct {
+	From     string `json:"from" yaml:"from"`
+	SHA256   Sums   `json:"sha256,omitempty" yaml:"sha256,omitempty"`
+	Extract  string `json:"extract,omitempty" yaml:"extract,omitempty"`
+	Template bool   `json:"template,omitempty" yaml:"template,omitempty"`
+	// Namespace holds namespaced objects that don't name one, instead of
+	// the kubeconfig context's.
+	Namespace string `json:"namespace,omitempty" yaml:"namespace,omitempty"`
 
 	// Set by zgap create.
 	Path string `json:"path,omitempty" yaml:"path,omitempty"`
@@ -280,6 +305,11 @@ func (p *Package) Validate() error {
 				return fmt.Errorf("component %s: files[%d]: %w", c.Name, i, err)
 			}
 		}
+		for i, m := range c.Manifests {
+			if err := m.validate(known); err != nil {
+				return fmt.Errorf("component %s: manifests[%d]: %w", c.Name, i, err)
+			}
+		}
 		for i, img := range c.Images {
 			if strings.TrimSpace(img) == "" {
 				return fmt.Errorf("component %s: images[%d] is empty", c.Name, i)
@@ -316,16 +346,22 @@ func varName(k string) error {
 	return nil
 }
 
+func (m Manifest) validate(known map[string]bool) error {
+	if err := validateSource(m.From, m.Extract, m.SHA256); err != nil {
+		return err
+	}
+	if err := check(m.Namespace, known, ""); err != nil {
+		return fmt.Errorf("namespace: %w", err)
+	}
+	if m.Namespace != "" && !strings.Contains(m.Namespace, "${") && (!nameRE.MatchString(m.Namespace) || len(m.Namespace) > 63) {
+		return fmt.Errorf("namespace %q: use at most 63 lowercase letters, digits and dashes", m.Namespace)
+	}
+	return nil
+}
+
 func (f File) validate(known map[string]bool) error {
-	if f.From == "" {
-		return fmt.Errorf("from is required")
-	}
-	const createHint = "from and extract are read when the package is made, when only ${ZGAP_OS}, ${ZGAP_ARCH}, ${ZGAP_NAME} and ${ZGAP_VERSION} are set"
-	if err := check(f.From, createVars, createHint); err != nil {
-		return fmt.Errorf("from: %w", err)
-	}
-	if err := check(f.Extract, createVars, createHint); err != nil {
-		return fmt.Errorf("extract: %w", err)
+	if err := validateSource(f.From, f.Extract, f.SHA256); err != nil {
+		return err
 	}
 	if f.To == "" {
 		return fmt.Errorf("to is required")
@@ -341,19 +377,34 @@ func (f File) validate(known map[string]bool) error {
 			return err
 		}
 	}
-	if _, any := f.SHA256[""]; any && len(f.SHA256) > 1 {
+	return nil
+}
+
+// validateSource checks what create reads: from, extract and the pins.
+func validateSource(from, extract string, sums Sums) error {
+	if from == "" {
+		return fmt.Errorf("from is required")
+	}
+	const createHint = "from and extract are read when the package is made, when only ${ZGAP_OS}, ${ZGAP_ARCH}, ${ZGAP_NAME} and ${ZGAP_VERSION} are set"
+	if err := check(from, createVars, createHint); err != nil {
+		return fmt.Errorf("from: %w", err)
+	}
+	if err := check(extract, createVars, createHint); err != nil {
+		return fmt.Errorf("extract: %w", err)
+	}
+	if _, any := sums[""]; any && len(sums) > 1 {
 		return fmt.Errorf("sha256: one sum, or one per os/arch, not both")
 	}
-	for _, k := range sortedKeys(f.SHA256) {
+	for _, k := range sortedKeys(sums) {
 		if k != "" && !platformRE.MatchString(k) {
 			return fmt.Errorf("sha256 key %q: want os/arch, such as linux/arm64", k)
 		}
-		if !sumRE.MatchString(f.SHA256[k]) {
-			return fmt.Errorf("sha256 %q is not 64 lowercase hex digits", f.SHA256[k])
+		if !sumRE.MatchString(sums[k]) {
+			return fmt.Errorf("sha256 %q is not 64 lowercase hex digits", sums[k])
 		}
 	}
-	if f.Extract != "" && (path.IsAbs(f.Extract) || path.Clean(f.Extract) == ".." || strings.HasPrefix(path.Clean(f.Extract), "../")) {
-		return fmt.Errorf("extract %q must be a relative path inside the archive", f.Extract)
+	if extract != "" && (path.IsAbs(extract) || path.Clean(extract) == ".." || strings.HasPrefix(path.Clean(extract), "../")) {
+		return fmt.Errorf("extract %q must be a relative path inside the archive", extract)
 	}
 	return nil
 }

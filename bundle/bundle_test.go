@@ -63,6 +63,15 @@ func testSpec(tarSum string) *spec.Package {
 			},
 			{Name: "extra", Optional: true, Files: []spec.File{{From: "app.conf", To: "${PREFIX}/extra.conf"}}},
 			{
+				Name:     "kube",
+				Optional: true,
+				Files:    []spec.File{{From: "k8s", To: "${PREFIX}/manifests", Images: true}, {From: "app.yaml", To: "${PREFIX}/plain.yaml"}},
+				Manifests: []spec.Manifest{
+					{From: "app.yaml", Template: true, Namespace: "${GREETING}"},
+					{From: "k8s"},
+				},
+			},
+			{
 				Name:     "broken",
 				Optional: true,
 				After:    []spec.Action{{Run: "exit 3"}},
@@ -126,7 +135,34 @@ func newEnv(t *testing.T) *env {
 	os.MkdirAll(filepath.Join(e.dir, "assets", "img"), 0o755)
 	os.WriteFile(filepath.Join(e.dir, "assets", "img", "logo.svg"), []byte("<svg/>"), 0o644)
 	os.WriteFile(filepath.Join(e.dir, "assets", "run.sh"), []byte("#!/bin/sh\necho ${ZGAP_NAME} $1 ${1}\n"), 0o755)
+	os.WriteFile(filepath.Join(e.dir, "app.yaml"), []byte("kind: Pod # ${ZGAP_NAME}\nimage: registry.test/team/app:1.2.3\n"), 0o644)
+	os.MkdirAll(filepath.Join(e.dir, "k8s", "sub"), 0o755)
+	os.WriteFile(filepath.Join(e.dir, "k8s", "sub", "deploy.yaml"), []byte("image: registry.test/team/app:1.2.3\nimage: other:1\n"), 0o644)
+	os.WriteFile(filepath.Join(e.dir, "k8s", "notes.txt"), []byte("image: registry.test/team/app:1.2.3\n"), 0o644)
 	return e
+}
+
+// fakeKube rewrites by string replacement and records what it applies,
+// keeping YAML out of bundle's tests; package kube tests the real one.
+type fakeKube struct {
+	applied []string
+}
+
+func (k *fakeKube) RewriteImages(name string, b []byte, images map[string]string) ([]byte, []string, error) {
+	s := string(b)
+	for from, to := range images {
+		s = strings.ReplaceAll(s, "image: "+from, "image: "+to)
+	}
+	var missing []string
+	if strings.Contains(s, "image: other:1") {
+		missing = append(missing, "other:1")
+	}
+	return []byte(s), missing, nil
+}
+
+func (k *fakeKube) Apply(ctx context.Context, name string, b []byte, namespace string) error {
+	k.applied = append(k.applied, name+"|"+namespace+"|"+string(b))
+	return nil
 }
 
 func (e *env) create(t *testing.T) *Created {
@@ -602,5 +638,73 @@ func TestCreateChecksTemplateVars(t *testing.T) {
 	_, err := Create(context.Background(), CreateOptions{Spec: e.load(t), Dir: e.dir, OutDir: filepath.Join(e.dir, "out"), OS: "linux", Arch: "arm64", HTTP: e.tr.Client(), Images: &oci.Client{HTTP: e.tr.Client()}})
 	if err == nil || !strings.Contains(err.Error(), "img/bad.conf: ${PROT}: no such var") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestDeployManifests(t *testing.T) {
+	e := newEnv(t)
+	c := e.create(t)
+	p, err := ReadSpec(c.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := p.Components[2].Manifests; m[0].Path != "components/kube/manifests/0/app.yaml" || !m[1].Dir {
+		t.Fatalf("manifest paths: %+v", m)
+	}
+	o, err := Open(c.Path, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	dest, _ := ParseImageDest("http://mirror.test:5000/airgap")
+	prefix := t.TempDir()
+	opts := DeployOptions{Only: []string{"kube"}, Set: map[string]string{"PREFIX": prefix}, Images: dest}
+
+	if err := Deploy(context.Background(), o, target.Local{}, opts); err == nil || !strings.Contains(err.Error(), "DeployOptions.Kube") {
+		t.Fatalf("no Kube: %v", err)
+	}
+	k := &fakeKube{}
+	var log bytes.Buffer
+	opts.Kube, opts.Log = k, &log
+	if err := Deploy(context.Background(), o, target.Local{}, opts); err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+	const pushed = "image: mirror.test:5000/airgap/team/app:1.2.3\n"
+	want := []string{
+		"app.yaml|hello|kind: Pod # demo\n" + pushed,
+		"sub/deploy.yaml||" + pushed + "image: other:1\n",
+	}
+	if strings.Join(k.applied, "\n--\n") != strings.Join(want, "\n--\n") {
+		t.Fatalf("applied:\n%s", strings.Join(k.applied, "\n--\n"))
+	}
+	for rel, body := range map[string]string{
+		"manifests/sub/deploy.yaml": pushed + "image: other:1\n",
+		"manifests/notes.txt":       "image: registry.test/team/app:1.2.3\n",
+		"plain.yaml":                "kind: Pod # ${ZGAP_NAME}\nimage: registry.test/team/app:1.2.3\n",
+	} {
+		if b, _ := os.ReadFile(filepath.Join(prefix, rel)); string(b) != body {
+			t.Errorf("%s: %q, want %q", rel, b, body)
+		}
+	}
+	for _, l := range []string{"apply app.yaml in namespace hello", "sub/deploy.yaml runs other:1, which isn't in the package"} {
+		if !strings.Contains(log.String(), l) {
+			t.Errorf("log lacks %q:\n%s", l, log.String())
+		}
+	}
+
+	// Loaded images keep their names, so a loader rewrites nothing.
+	k.applied = nil
+	opts.Images = ImageDest{Load: "cat > /dev/null"}
+	if err := Deploy(context.Background(), o, target.Local{}, opts); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(k.applied[0], "image: registry.test/team/app:1.2.3\n") {
+		t.Errorf("loader: %s", k.applied[0])
+	}
+
+	log.Reset()
+	opts.DryRun, opts.Kube = true, nil
+	if err := Deploy(context.Background(), o, nil, opts); err != nil || !strings.Contains(log.String(), "apply sub/deploy.yaml") {
+		t.Fatalf("dry run: %v\n%s", err, log.String())
 	}
 }

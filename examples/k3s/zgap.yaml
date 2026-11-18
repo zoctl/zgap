@@ -7,9 +7,9 @@
 #   zgap deploy whoami-1.0.0-linux-arm64.zgap --sudo --images k3s \
 #     --target ops@agent1 --target ops@agent2
 #
-# For any other cluster, push to its registry instead and point the
-# manifest there: --images https://registry.internal:5000 gives the
-# manifest ${ZGAP_REGISTRY}.
+# The manifest's images are pointed at where they went: with --images k3s
+# they keep their names, with a registry URL they move under it.
+# examples/kubernetes applies manifests to any cluster instead.
 zgap: 1
 name: whoami
 version: 1.0.0
@@ -29,4 +29,5 @@ components:
       - from: whoami.yaml
         to: /var/lib/rancher/k3s/server/manifests/whoami.yaml
         template: true
+        images: true
         mode: "0600"

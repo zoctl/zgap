@@ -110,23 +110,39 @@ func TestExamples(t *testing.T) {
 			continue
 		}
 		for _, c := range p.Components {
+			type source struct {
+				from     string
+				template bool
+			}
+			var sources []source
 			for _, file := range c.Files {
-				if strings.HasPrefix(file.From, "http") {
+				sources = append(sources, source{file.From, file.Template})
+			}
+			for _, m := range c.Manifests {
+				sources = append(sources, source{m.From, m.Template})
+			}
+			for _, s := range sources {
+				if strings.HasPrefix(s.from, "http") {
 					continue
 				}
-				src := filepath.Join(filepath.Dir(f), file.From)
-				st, err := os.Stat(src)
-				if err != nil {
+				src := filepath.Join(filepath.Dir(f), s.from)
+				if _, err := os.Stat(src); err != nil {
 					t.Errorf("%s: component %s: %v", f, c.Name, err)
 					continue
 				}
-				if !file.Template || st.IsDir() {
+				if !s.template {
 					continue
 				}
-				b, _ := os.ReadFile(src)
-				if err := p.CheckVars(string(b)); err != nil {
-					t.Errorf("%s: %s: %v", f, file.From, err)
-				}
+				filepath.WalkDir(src, func(p2 string, d os.DirEntry, err error) error {
+					if err != nil || d.IsDir() {
+						return err
+					}
+					b, _ := os.ReadFile(p2)
+					if err := p.CheckVars(string(b)); err != nil {
+						t.Errorf("%s: %s: %v", f, p2, err)
+					}
+					return nil
+				})
 			}
 		}
 	}

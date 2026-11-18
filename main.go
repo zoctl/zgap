@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/pkar/zgap/bundle"
+	"github.com/pkar/zgap/kube"
 	"github.com/pkar/zgap/oci"
 	"github.com/pkar/zgap/spec"
 	"github.com/pkar/zgap/spec/yamlspec"
@@ -35,7 +36,7 @@ that aren't.
   zgap inspect <package>     print a package's definition as zgap.yaml
   zgap verify <package>      check every file in a package against its checksums
   zgap deploy <package>      install a package here, over SSH, into a container
-                             runtime or a registry
+                             runtime, a registry or a Kubernetes cluster
   zgap serve <package>       serve a package's images as a read-only registry
   zgap version               print the version
 
@@ -90,7 +91,7 @@ var commands = map[string]bool{"create": true, "inspect": true, "verify": true, 
 
 // boolFlags are the flags, across every command, that take no value.
 // TestBoolFlags checks the list against each command's flags.
-var boolFlags = map[string]bool{"insecure": true, "sudo": true, "dry-run": true, "h": true, "help": true}
+var boolFlags = map[string]bool{"insecure": true, "sudo": true, "dry-run": true, "force-conflicts": true, "h": true, "help": true}
 
 // command splits off the command. Flags may come before it, as in
 // zgap --dry-run deploy pkg: they go to the command, which takes flags
@@ -245,6 +246,9 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	insecure := fs.Bool("insecure", false, "skip TLS verification when pushing to a registry")
 	dryRun := fs.Bool("dry-run", false, "print what would happen without connecting to the target")
 	tmp := fs.String("tmp", "", "directory to extract the package in (default the system temporary directory)")
+	kubeconfig := fs.String("kubeconfig", "", "kubeconfig for applying manifests (default $KUBECONFIG, else ~/.kube/config)")
+	kubeContext := fs.String("kube-context", "", "kubeconfig context to apply manifests in (default its current-context)")
+	force := fs.Bool("force-conflicts", false, "take over manifest fields another field manager owns instead of failing")
 	pos, err := parse(fs, args, 1, 1)
 	if err != nil {
 		return err
@@ -261,7 +265,11 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	if err != nil {
 		return err
 	}
-	opts := bundle.DeployOptions{With: names(*with), Only: names(*only), Set: set, Images: dest, DryRun: *dryRun, Stdout: stdout, Stderr: stderr, Log: stderr}
+	cluster := &kube.Cluster{Context: *kubeContext, Force: *force, Log: stderr}
+	if *kubeconfig != "" {
+		cluster.Kubeconfig = filepath.SplitList(*kubeconfig)
+	}
+	opts := bundle.DeployOptions{With: names(*with), Only: names(*only), Set: set, Images: dest, Kube: cluster, DryRun: *dryRun, Stdout: stdout, Stderr: stderr, Log: stderr}
 	if dest.Registry != "" {
 		opts.Registry = &oci.Client{
 			HTTP:        httpClient(*insecure),

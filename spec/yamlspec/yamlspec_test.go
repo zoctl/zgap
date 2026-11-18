@@ -28,6 +28,15 @@ components:
         to: ${PREFIX}/etc/app.conf
         template: true
         mode: "0640"
+      - from: k8s
+        to: /var/lib/manifests
+        images: true
+    manifests:
+      - from: deploy.yaml
+        template: true
+        namespace: apps
+      - from: https://example.com/crds.yaml
+        sha256: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
     before: [echo before]
     after:
       - run: hostname
@@ -46,6 +55,9 @@ func TestParseValid(t *testing.T) {
 	p, err := Parse([]byte(valid))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if m := p.Components[0].Manifests; len(m) != 2 || m[0].Namespace != "apps" || !m[0].Template || len(m[1].SHA256) != 1 || !p.Components[0].Files[2].Images {
+		t.Fatalf("manifests: %+v", m)
 	}
 	if !p.Vars["PREFIX"].Required || p.Vars["PORT"].Default != "8080" || p.Vars["EMPTY"] != (spec.Var{}) || p.Vars["MODE"].Description == "" {
 		t.Fatalf("vars: %+v", p.Vars)
@@ -111,6 +123,12 @@ func TestParseErrors(t *testing.T) {
 		{"save", "save: HOST", "save: host", "save:"},
 		{"empty run", "[echo before]", "['']", "runs nothing"},
 		{"duplicate component", "components:\n", "components:\n  - name: app\n", "declared twice"},
+		{"manifest from", "- from: deploy.yaml", "- extract: deploy.yaml", "from is required"},
+		{"manifest namespace", "namespace: apps", "namespace: Apps", `namespace "Apps"`},
+		{"manifest namespace var", "namespace: apps", "namespace: ${NS}", "${NS}: no such var"},
+		{"manifest namespace from var", "namespace: apps", "namespace: ${PREFIX}", ""},
+		{"manifest sum", "sha256: bbbb", "sha256: abc", "not 64 lowercase hex"},
+		{"manifest to", "namespace: apps", "to: /x", "field to not found"},
 		{"literal", "to: ${PREFIX}/bin/app", "to: ${PREFIX}/$${NOT_A_VAR}/app", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -85,10 +85,37 @@ type DeployOptions struct {
 	Images     ImageDest
 	// Registry pushes images when Images is a registry.
 	Registry *oci.Client
-	DryRun   bool
+	// Kube points manifests at the deployed images and applies them.
+	// Deploy needs it for a component with manifests or a file with
+	// images set; kube.Cluster is one.
+	Kube   Kube
+	DryRun bool
 	// Stdout and Stderr get action and image load output.
 	Stdout, Stderr io.Writer
 	Log            io.Writer
+}
+
+// Kube is the Kubernetes work deploy hands off, which needs a YAML parser
+// and a cluster: package kube has one.
+type Kube interface {
+	// RewriteImages points the images in a YAML or JSON manifest (JSON
+	// when name ends in .json) at where deploy put them: each value whose
+	// reference is a key of images becomes that key's value. It returns
+	// the image: values that aren't keys.
+	RewriteImages(name string, b []byte, images map[string]string) ([]byte, []string, error)
+	// Apply applies every object in a YAML or JSON manifest, putting
+	// namespaced ones that name no namespace in namespace if it's set.
+	Apply(ctx context.Context, name string, b []byte, namespace string) error
+}
+
+// IsManifest reports whether a file in a manifest or images directory is
+// one: .yaml, .yml or .json.
+func IsManifest(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".yaml", ".yml", ".json":
+		return true
+	}
+	return false
 }
 
 // Select returns the components to deploy, in package order: every one
@@ -127,6 +154,8 @@ type deployer struct {
 	opts DeployOptions
 	vars map[string]string
 	idx  oci.Index
+	// refs maps every package image to the reference deploy gives it.
+	refs map[string]string
 }
 
 // Deploy installs the selected components of an opened package on t. In a
@@ -149,11 +178,21 @@ func Deploy(ctx context.Context, o *Opened, t target.Target, opts DeployOptions)
 	if err != nil {
 		return err
 	}
-	var withImages []string
+	var withImages, withKube []string
 	for _, c := range comps {
 		if len(c.Images) > 0 {
 			withImages = append(withImages, c.Name)
 		}
+		kube := len(c.Manifests) > 0
+		for _, f := range c.Files {
+			kube = kube || f.Images
+		}
+		if kube {
+			withKube = append(withKube, c.Name)
+		}
+	}
+	if len(withKube) > 0 && opts.Kube == nil && !opts.DryRun {
+		return fmt.Errorf("components %s have Kubernetes manifests: deploy needs DeployOptions.Kube", strings.Join(withKube, ", "))
 	}
 	d := &deployer{o: o, t: t, opts: opts, vars: vars, name: "dry run"}
 	if t != nil {
@@ -163,12 +202,17 @@ func Deploy(ctx context.Context, o *Opened, t target.Target, opts DeployOptions)
 		if opts.Images == (ImageDest{}) {
 			return fmt.Errorf("components %s have images: pass --images (docker, podman, nerdctl, ctr, k3s, cmd:<command> or a registry URL)", strings.Join(withImages, ", "))
 		}
-		if d.idx, err = o.Layout().ReadIndex(); err != nil {
-			return fmt.Errorf("package images: %w", err)
-		}
 		if opts.Images.Registry != "" && opts.Registry == nil {
 			return fmt.Errorf("no registry client")
 		}
+	}
+	if o.HasImages() {
+		if d.idx, err = o.Layout().ReadIndex(); err != nil {
+			return fmt.Errorf("package images: %w", err)
+		}
+	}
+	if d.refs, err = d.imageMap(); err != nil {
+		return err
 	}
 	if t == nil && !opts.DryRun {
 		return fmt.Errorf("no target")
@@ -180,6 +224,38 @@ func Deploy(ctx context.Context, o *Opened, t target.Target, opts DeployOptions)
 	}
 	d.logf("%s: deployed %s %s", d.name, o.Spec.Name, o.Spec.Version)
 	return nil
+}
+
+// imageMap maps every image in the package, whichever component has it,
+// to where deploy puts it: a manifest in one component may run an image
+// another loads.
+func (d *deployer) imageMap() (map[string]string, error) {
+	m := map[string]string{}
+	for _, c := range d.o.Spec.Components {
+		for _, s := range c.Images {
+			r, err := oci.ParseReference(s)
+			if err != nil {
+				return nil, fmt.Errorf("component %s: %w", c.Name, err)
+			}
+			desc, _ := d.idx.Find(r.String())
+			m[r.String()] = d.dest(r, desc).String()
+		}
+	}
+	return m, nil
+}
+
+// dest is the reference an image gets: its own when it's loaded, under
+// the registry when it's pushed.
+func (d *deployer) dest(src oci.Reference, desc oci.Descriptor) oci.Reference {
+	im := d.opts.Images
+	if im.Registry == "" {
+		return src
+	}
+	dst := oci.Reference{Registry: im.Registry, Repository: path.Join(im.Prefix, src.Repository), Tag: src.Tag}
+	if dst.Tag == "" {
+		dst.Digest = desc.Digest
+	}
+	return dst
 }
 
 func (d *deployer) logf(format string, args ...any) {
@@ -214,6 +290,9 @@ func (d *deployer) component(ctx context.Context, c spec.Component) error {
 	}
 	if err == nil {
 		err = d.images(ctx, c)
+	}
+	if err == nil {
+		err = d.manifests(ctx, c)
 	}
 	if err == nil {
 		err = d.actions(ctx, c.Name, c.After)
@@ -274,12 +353,16 @@ func (d *deployer) files(ctx context.Context, c spec.Component) error {
 			return fmt.Errorf("files[%d]: not in the package", i)
 		}
 		src := filepath.Join(d.o.Dir, filepath.FromSlash(f.Path))
+		var edit func(string, []byte) ([]byte, error)
+		if f.Images {
+			edit = d.rewrite
+		}
 		if f.Dir {
 			d.logf("  dir %s/", dst)
 			if d.opts.DryRun {
 				continue
 			}
-			if err := pipe(func(w io.Writer) error { return writeTree(w, src, f.Template, env) },
+			if err := pipe(func(w io.Writer) error { return writeTree(w, src, f.Template, env, edit) },
 				func(r io.Reader) error { return target.Untar(ctx, d.t, dst, r) }); err != nil {
 				return err
 			}
@@ -299,24 +382,20 @@ func (d *deployer) files(ctx context.Context, c spec.Component) error {
 		if d.opts.DryRun {
 			continue
 		}
-		if err := d.writeFile(ctx, src, dst, mode, f.Template, env); err != nil {
+		if err := d.writeFile(ctx, src, dst, mode, f.Template, env, edit); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (d *deployer) writeFile(ctx context.Context, src, dst string, mode fs.FileMode, template bool, env map[string]string) error {
-	if template {
-		b, err := os.ReadFile(src)
+func (d *deployer) writeFile(ctx context.Context, src, dst string, mode fs.FileMode, template bool, env map[string]string, edit func(string, []byte) ([]byte, error)) error {
+	if template || edit != nil {
+		b, err := render(src, dst, template, env, edit)
 		if err != nil {
 			return err
 		}
-		s, err := spec.Expand(string(b), env)
-		if err != nil {
-			return fmt.Errorf("%s: %w", dst, err)
-		}
-		return target.WriteFile(ctx, d.t, dst, mode, strings.NewReader(s))
+		return target.WriteFile(ctx, d.t, dst, mode, bytes.NewReader(b))
 	}
 	f, err := os.Open(src)
 	if err != nil {
@@ -324,6 +403,104 @@ func (d *deployer) writeFile(ctx context.Context, src, dst string, mode fs.FileM
 	}
 	defer f.Close()
 	return target.WriteFile(ctx, d.t, dst, mode, f)
+}
+
+// render reads src, expanding ${NAME} if template is set and passing the
+// result through edit if it's a manifest; name is what errors and edit
+// call it.
+func render(src, name string, template bool, env map[string]string, edit func(string, []byte) ([]byte, error)) ([]byte, error) {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return nil, err
+	}
+	if template {
+		s, err := spec.Expand(string(b), env)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		b = []byte(s)
+	}
+	if edit != nil && IsManifest(name) {
+		if b, err = edit(name, b); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return b, nil
+}
+
+// rewrite points a manifest's images at where deploy put them, logging
+// the image: values the package doesn't have: the cluster has to pull
+// those itself.
+func (d *deployer) rewrite(name string, b []byte) ([]byte, error) {
+	if d.opts.Kube == nil {
+		return b, nil
+	}
+	out, missing, err := d.opts.Kube.RewriteImages(name, b, d.refs)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range missing {
+		d.logf("  %s runs %s, which isn't in the package", name, m)
+	}
+	return out, nil
+}
+
+// manifests applies the component's manifests from this machine, with
+// their images pointed at where deploy put them.
+func (d *deployer) manifests(ctx context.Context, c spec.Component) error {
+	for i, m := range c.Manifests {
+		env := d.env(c.Name)
+		ns, err := spec.Expand(m.Namespace, env)
+		if err != nil {
+			return fmt.Errorf("manifests[%d]: namespace: %w", i, err)
+		}
+		if m.Path == "" {
+			return fmt.Errorf("manifests[%d]: not in the package", i)
+		}
+		src := filepath.Join(d.o.Dir, filepath.FromSlash(m.Path))
+		var files []string
+		if m.Dir {
+			err := filepath.WalkDir(src, func(p string, e fs.DirEntry, err error) error {
+				if err == nil && !e.IsDir() && IsManifest(p) {
+					files = append(files, p)
+				}
+				return err
+			})
+			if err != nil {
+				return err
+			}
+		} else {
+			files = []string{src}
+		}
+		for _, f := range files {
+			name := path.Base(m.Path)
+			if m.Dir {
+				rel, _ := filepath.Rel(src, f)
+				name = filepath.ToSlash(rel)
+			}
+			suffix := ""
+			if ns != "" {
+				suffix = " in namespace " + ns
+			}
+			d.logf("  apply %s%s", name, suffix)
+			if d.opts.DryRun {
+				continue
+			}
+			// A single file is applied whatever its name: YAML unless it
+			// ends in .json.
+			b, err := render(f, name, m.Template, env, nil)
+			if err != nil {
+				return err
+			}
+			if b, err = d.rewrite(name, b); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			if err := d.opts.Kube.Apply(ctx, name, b, ns); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+		}
+	}
+	return nil
 }
 
 func (d *deployer) images(ctx context.Context, c spec.Component) error {
@@ -361,10 +538,7 @@ func (d *deployer) images(ctx context.Context, c spec.Component) error {
 	}
 	for i, s := range refs {
 		src, _ := oci.ParseReference(s)
-		dst := oci.Reference{Registry: dest.Registry, Repository: path.Join(dest.Prefix, src.Repository), Tag: src.Tag}
-		if dst.Tag == "" {
-			dst.Digest = descs[i].Digest
-		}
+		dst := d.dest(src, descs[i])
 		d.logf("  push %s to %s", s, dst)
 		if d.opts.DryRun {
 			continue
@@ -396,8 +570,9 @@ func pipe(produce func(io.Writer) error, consume func(io.Reader) error) error {
 }
 
 // writeTree writes dir as a tar stream with root ownership, rendering
-// files when template is set.
-func writeTree(w io.Writer, dir string, template bool, env map[string]string) error {
+// files when template is set and passing manifests through edit if it's
+// set.
+func writeTree(w io.Writer, dir string, template bool, env map[string]string, edit func(string, []byte) ([]byte, error)) error {
 	tw := tar.NewWriter(w)
 	err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
 		if err != nil || p == dir {
@@ -417,16 +592,11 @@ func writeTree(w io.Writer, dir string, template bool, env map[string]string) er
 			return tw.WriteHeader(hdr)
 		}
 		hdr.Typeflag = tar.TypeReg
-		if template {
-			b, err := os.ReadFile(p)
+		if template || (edit != nil && IsManifest(hdr.Name)) {
+			b, err := render(p, hdr.Name, template, env, edit)
 			if err != nil {
 				return err
 			}
-			s, err := spec.Expand(string(b), env)
-			if err != nil {
-				return fmt.Errorf("%s: %w", hdr.Name, err)
-			}
-			b = []byte(s)
 			hdr.Size = int64(len(b))
 			if err := tw.WriteHeader(hdr); err != nil {
 				return err
