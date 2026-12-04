@@ -17,11 +17,26 @@ zgap deploy node-exporter-1.8.2-linux-arm64.zgap --sudo --target ops@host1 --tar
 
 ## Install
 
-`make install` builds `zgap` into `~/.local/bin` (`BINDIR=...` to change
-it). `make dist` builds it for macOS, Linux (arm64, amd64, arm) and
-Windows into `dist/` with `SHA256SUMS`. Carry the binary over with the
-package; the target needs only `sh`, coreutils and `tar`, plus `sshd` for
-SSH targets.
+Each [release](https://github.com/zoctl/zgap/releases) has zgap for
+macOS (arm64, amd64), Linux (arm64, amd64, arm) and Windows (amd64), with
+`checksums.txt`. `install.sh` fetches the latest for this machine, checks
+it against `checksums.txt` and puts it in `~/.local/bin`:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/zoctl/zgap/main/install.sh
+sh install.sh   # ZGAP_VERSION=v0.1.0 for another, ZGAP_INSTALL_DIR=... elsewhere
+```
+
+Where there's no binary it builds the same tag with Go. The checksums
+come from the same release, so they catch a bad download, not a
+tampered release. From source, `go install github.com/zoctl/zgap@latest`,
+or `make install` in a clone (`BINDIR=...` to change where).
+
+Carry the binary over with the package; the target needs only `sh`,
+coreutils and `tar`, plus `sshd` for SSH targets.
+
+Releases: `make check`, then push a `v*` tag. The release workflow runs
+the checks on Linux and macOS, `make dist` and publishes `dist/`.
 
 ## zgap.yaml
 

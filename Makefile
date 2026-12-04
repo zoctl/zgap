@@ -5,13 +5,14 @@ BINDIR ?= $(HOME)/.local/bin
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 PLATFORMS := darwin/arm64 darwin/amd64 linux/arm64 linux/amd64 linux/arm windows/amd64
+SHA256 = $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo shasum -a 256)
 
 help:
 	@printf '%s\n' \
 		'Build' \
 		'  build    build bin/zgap' \
 		'  install  install zgap into BINDIR (default ~/.local/bin)' \
-		'  dist     build zgap for each of PLATFORMS into dist/, with SHA256SUMS' \
+		'  dist     build zgap for each of PLATFORMS into dist/, with checksums.txt' \
 		'' \
 		'Checks' \
 		'  test     run tests with the race detector' \
@@ -49,7 +50,7 @@ dist:
 		echo "dist/zgap-$$os-$$arch$$ext"; \
 		GOOS=$$os GOARCH=$$arch CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o dist/zgap-$$os-$$arch$$ext . || exit 1; \
 	done
-	cd dist && shasum -a 256 zgap-* > SHA256SUMS
+	cd dist && $(SHA256) zgap-* > checksums.txt
 
 check:
 	@test -z "$$(gofmt -l .)" || { gofmt -l .; echo 'gofmt needed'; exit 1; }
