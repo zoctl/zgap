@@ -5,3 +5,7 @@ cover.out
 *.zgap
 # Some global gitignores drop target/ (Rust); this one is a Go package.
 !/target/
+
+# Agent instructions stay local.
+AGENTS.md
+CLAUDE.md
