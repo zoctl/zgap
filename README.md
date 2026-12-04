@@ -261,3 +261,9 @@ registries, the archive in real `docker load`, `podman load` and `ctr
 import`, SSH to a real host, Windows as a deploy source, and applying to
 a real Kubernetes API server (the tests use a fake one) or a real exec
 credential plugin.
+
+## License
+
+Apache License 2.0 (`LICENSE`), Copyright 2026 Zoxobit LLC. `NOTICE` lists
+what's included from others. Contributions are welcome, under the same
+license (its section 5).
