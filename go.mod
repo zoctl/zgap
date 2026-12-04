@@ -1,4 +1,4 @@
-module github.com/pkar/zgap
+module github.com/zoctl/zgap
 
 go 1.26.0
 

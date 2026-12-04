@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pkar/zgap/spec/yamlspec"
+	"github.com/zoctl/zgap/spec/yamlspec"
 )
 
 // stdlibOnly are the library packages a program can import without taking
@@ -29,7 +29,7 @@ var stdlibOnly = []string{"spec", "bundle", "oci", "oci/ocitest", "target"}
 // mod tidy in a module that imports bundle reads bundle's tests, and a
 // YAML import there lands the YAML module in that module's go.sum.
 func TestLibraryIsStdlib(t *testing.T) {
-	const module = "github.com/pkar/zgap/"
+	const module = "github.com/zoctl/zgap/"
 	allowed := map[string]bool{}
 	for _, p := range stdlibOnly {
 		allowed[module+p] = true

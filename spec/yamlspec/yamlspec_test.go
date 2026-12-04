@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pkar/zgap/spec"
+	"github.com/zoctl/zgap/spec"
 )
 
 const valid = `zgap: 1

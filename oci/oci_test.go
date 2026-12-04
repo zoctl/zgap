@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pkar/zgap/oci/ocitest"
+	"github.com/zoctl/zgap/oci/ocitest"
 )
 
 func TestParseReference(t *testing.T) {

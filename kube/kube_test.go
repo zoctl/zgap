@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/pkar/zgap/oci/ocitest"
+	"github.com/zoctl/zgap/oci/ocitest"
 )
 
 var images = map[string]string{

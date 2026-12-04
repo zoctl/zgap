@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pkar/zgap/oci"
-	"github.com/pkar/zgap/oci/ocitest"
-	"github.com/pkar/zgap/spec"
-	"github.com/pkar/zgap/target"
+	"github.com/zoctl/zgap/oci"
+	"github.com/zoctl/zgap/oci/ocitest"
+	"github.com/zoctl/zgap/spec"
+	"github.com/zoctl/zgap/target"
 )
 
 // testSpec is built in Go, not read from YAML: bundle's tests import only

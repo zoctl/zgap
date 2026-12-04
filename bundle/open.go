@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/pkar/zgap/oci"
-	"github.com/pkar/zgap/spec"
+	"github.com/zoctl/zgap/oci"
+	"github.com/zoctl/zgap/spec"
 )
 
 // Opened is a package extracted to a directory with every checksum

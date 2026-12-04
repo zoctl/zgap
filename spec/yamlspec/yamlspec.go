@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/pkar/zgap/spec"
+	"github.com/zoctl/zgap/spec"
 	"go.yaml.in/yaml/v3"
 )
 

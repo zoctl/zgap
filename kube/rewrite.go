@@ -13,7 +13,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/pkar/zgap/oci"
+	"github.com/zoctl/zgap/oci"
 	"go.yaml.in/yaml/v3"
 )
 

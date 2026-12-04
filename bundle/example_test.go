@@ -4,9 +4,9 @@ import (
 	"context"
 	"log"
 
-	"github.com/pkar/zgap/bundle"
-	"github.com/pkar/zgap/spec"
-	"github.com/pkar/zgap/target"
+	"github.com/zoctl/zgap/bundle"
+	"github.com/zoctl/zgap/spec"
+	"github.com/zoctl/zgap/target"
 )
 
 // A program builds a package from a spec made in Go, then installs it on

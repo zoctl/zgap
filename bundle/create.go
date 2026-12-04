@@ -27,8 +27,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pkar/zgap/oci"
-	"github.com/pkar/zgap/spec"
+	"github.com/zoctl/zgap/oci"
+	"github.com/zoctl/zgap/spec"
 )
 
 // ChecksumsFile lists the sha256 of every file in a package.

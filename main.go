@@ -18,13 +18,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/pkar/zgap/bundle"
-	"github.com/pkar/zgap/kube"
-	"github.com/pkar/zgap/oci"
-	"github.com/pkar/zgap/spec"
-	"github.com/pkar/zgap/spec/yamlspec"
-	"github.com/pkar/zgap/target"
-	"github.com/pkar/zgap/target/sshtarget"
+	"github.com/zoctl/zgap/bundle"
+	"github.com/zoctl/zgap/kube"
+	"github.com/zoctl/zgap/oci"
+	"github.com/zoctl/zgap/spec"
+	"github.com/zoctl/zgap/spec/yamlspec"
+	"github.com/zoctl/zgap/target"
+	"github.com/zoctl/zgap/target/sshtarget"
 )
 
 var version = "dev"

@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/pkar/zgap/target"
+	"github.com/zoctl/zgap/target"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
