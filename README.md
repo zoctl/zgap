@@ -277,6 +277,11 @@ import`, SSH to a real host, Windows as a deploy source, and applying to
 a real Kubernetes API server (the tests use a fake one) or a real exec
 credential plugin.
 
+## Security
+
+Report a hole privately, as `SECURITY.md` says. A package is code: deploy
+only ones you trust.
+
 ## License
 
 Apache License 2.0 (`LICENSE`), Copyright 2026 Zoxobit LLC. `NOTICE` lists
