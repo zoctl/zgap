@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/icon-dark.svg">
+  <img src="docs/icon.svg" width="72" alt="">
+</picture>
+
 # zgap
 
 zgap packages software on a machine with internet into one tarball, then
