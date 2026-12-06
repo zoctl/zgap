@@ -10,7 +10,7 @@ import (
 )
 
 // A program builds a package from a spec made in Go, then installs it on
-// this machine. The README shows the same code.
+// this machine. `docs/go.md` shows the same code.
 func Example() {
 	ctx := context.Background()
 	p := &spec.Package{
